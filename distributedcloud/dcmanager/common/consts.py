@@ -336,6 +336,9 @@ EXTRA_ARGS_CLEANUP = "cleanup"
 EXTRA_ARGS_DELETE = "delete"
 EXTRA_ARGS_KUBE_UPGRADE = "kube_upgrade"
 EXTRA_ARGS_RELEASE_ID = "release_id"
+# List of metapackage releases overriding the metapackages of the release ID.
+EXTRA_ARGS_METAPACKAGE_OVERRIDES = "metapackage_overrides"
+EXTRA_ARGS_PRE_UPGRADE_DEPLOY = "pre_upgrade_deploy"
 EXTRA_ARGS_ROLLBACK = "rollback"
 EXTRA_ARGS_SNAPSHOT = "snapshot"
 EXTRA_ARGS_WITH_PRESTAGE = "with_prestage"
@@ -478,6 +481,12 @@ FIRST_SW_VERSION_SUPPORTING_ECDSA = "26.10"
 # key-size parameters of the kube rootca update strategy.
 # TODO(rdossant) Remove once the N-2 release supports these parameters.
 FIRST_SW_VERSION_SUPPORTING_KUBE_ROOTCA_KEY_PARAMS = "27.03"
+
+# Subclouds running releases below this version only accept the release of a
+# VIM sw-deploy strategy as a string. Starting on this version, the release is
+# sent as a list, which is required to deploy a list of metapackages.
+# TODO(ecandotti) Remove once the N-2 release accepts the release as a list.
+FIRST_SW_VERSION_SUPPORTING_VIM_RELEASE_LIST = "26.10"
 
 # Subcloud backup locations
 CENTRAL_BACKUP_DIR = "/opt/dc-vault/backups"

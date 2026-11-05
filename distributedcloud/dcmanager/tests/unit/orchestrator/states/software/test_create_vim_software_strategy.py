@@ -178,6 +178,97 @@ class TestCreateVIMSoftwareStrategyState(TestSoftwareOrchestrator):
             **strategy_params,
         )
 
+    def test_create_vim_software_strategy_success_with_pre_upgrade_deploy(self):
+        """Test create vim software strategy with pre_upgrade_deploy."""
+        payload = {consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY: True}
+
+        strategy_params = {
+            "release": RELEASE_ID,
+            "snapshot": False,
+            "rollback": False,
+            "delete": False,
+            "pre_upgrade_deploy": True,
+        }
+
+        self.base_create_vim_software_strategy_success(
+            payload=payload,
+            **strategy_params,
+        )
+
+    def test_create_vim_software_strategy_release_list_for_subcloud_supporting_it(
+        self,
+    ):
+        """Test the release is sent as a list to subclouds supporting it."""
+        self.strategy_step.subcloud.software_version = (
+            consts.FIRST_SW_VERSION_SUPPORTING_VIM_RELEASE_LIST
+        )
+
+        strategy_params = {
+            "release": [RELEASE_ID],
+            "snapshot": False,
+            "rollback": False,
+            "delete": False,
+        }
+
+        self.base_create_vim_software_strategy_success(**strategy_params)
+
+    def test_create_vim_software_strategy_rollback_for_subcloud_supporting_list(
+        self,
+    ):
+        """Test no release is sent on a rollback to subclouds supporting a list."""
+        self.strategy_step.subcloud.software_version = (
+            consts.FIRST_SW_VERSION_SUPPORTING_VIM_RELEASE_LIST
+        )
+        payload = {consts.EXTRA_ARGS_RELEASE_ID: None, consts.EXTRA_ARGS_ROLLBACK: True}
+
+        strategy_params = {
+            "release": None,
+            "snapshot": False,
+            "rollback": True,
+            "delete": False,
+        }
+
+        self.base_create_vim_software_strategy_success(
+            payload=payload,
+            **strategy_params,
+        )
+
+    def test_create_vim_software_strategy_success_with_metapackage_overrides(self):
+        """Test the metapackage overrides are sent to the VIM as the release."""
+        self.strategy_step.subcloud.software_version = (
+            consts.FIRST_SW_VERSION_SUPPORTING_VIM_RELEASE_LIST
+        )
+        payload = {
+            consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES: [
+                "distcloud_26.10.2",
+                "infra_26.10.2",
+            ],
+        }
+
+        strategy_params = {
+            "release": ["distcloud_26.10.2", "infra_26.10.2"],
+            "snapshot": False,
+            "rollback": False,
+            "delete": False,
+        }
+
+        self.base_create_vim_software_strategy_success(
+            payload=payload,
+            **strategy_params,
+        )
+
+    def test_create_vim_software_strategy_fails_metapackage_overrides_old_subcloud(
+        self,
+    ):
+        """Test metapackage overrides fail for subclouds only accepting a string."""
+        self._update_fake_software_strategy(
+            {consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES: ["distcloud_26.10.2"]}
+        )
+
+        self._setup_and_assert(consts.STRATEGY_STATE_FAILED)
+
+        self.vim_client.create_strategy.assert_not_called()
+
     def test_create_vim_software_strategy_success_with_snapshot_and_lower_release(self):
         """Test create vim software strategy with snapshot and lower release."""
         payload = {

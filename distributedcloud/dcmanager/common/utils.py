@@ -1624,7 +1624,91 @@ def get_systemcontroller_installed_releases_ids(
     return releases
 
 
-def check_version_for_sw_deploy_strategy(version: str) -> bool:
+def get_sw_deploy_metapackage_overrides(payload: dict) -> List[str]:
+    """Return the sw-deploy metapackage overrides from a payload or extra_args.
+
+    The metapackage overrides are the metapackage releases that override the
+    metapackages of the release ID, e.g. base_26.09.2 and swmgmt_26.09.2 for
+    the release ID starlingx-26.09.1.
+
+    Args:
+        payload (dict): strategy request payload or stored extra_args.
+
+    Returns:
+        List[str]: the list of metapackage releases. Empty if none is provided.
+    """
+    # validate_software_strategy already normalizes the overrides to a list
+    return list(payload.get(consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES) or [])
+
+
+def get_systemcontroller_deployed_release_id() -> Optional[str]:
+    """Return the highest product release deployed on the System Controller.
+
+    It is used as the default release ID of a sw-deploy strategy when none is
+    specified.
+
+    Returns:
+        str: the release ID, or None if no release is deployed.
+    """
+    deployed_releases = [
+        release
+        for release in _get_system_controller_software_list()
+        if release.get("state") == software_v1.DEPLOYED
+    ]
+    if not deployed_releases:
+        return None
+    highest_release = max(
+        deployed_releases,
+        key=lambda release: [
+            int(part) for part in re.findall(r"\d+", release["sw_version"])
+        ],
+    )
+    return highest_release["release_id"]
+
+
+def is_pre_upgrade_deploy_deployed(release: dict) -> bool:
+    """Check whether the pre-upgrade-deploy metapackages of a release are deployed.
+
+    A pre-upgrade-deploy is applied before the major release itself, so the
+    product release stays available while the metapackages listed under its
+    "pre_upgrade_deploy" field are deployed. This mirrors the USM criteria to
+    consider the pre-upgrade-deploy prerequisites of a release as met.
+
+    Args:
+        release (dict): a software release from the USM API.
+
+    Returns:
+        bool: `True` if the release has pre-upgrade-deploy metapackages and
+        all of them are deployed, otherwise `False`.
+    """
+    metapackages = release.get("pre_upgrade_deploy") or {}
+    return bool(metapackages) and all(
+        mp.get("state") == software_v1.DEPLOYED for mp in metapackages.values()
+    )
+
+
+def is_release_without_pre_upgrade_deploy(release_id: str) -> bool:
+    """Check whether a System Controller release has no pre-upgrade-deploy.
+
+    Only a major or patched major release has a pre-upgrade-deploy section,
+    so a pre-upgrade-deploy of any other release is not applicable.
+
+    Args:
+        release_id (str): the release ID.
+
+    Returns:
+        bool: `True` if the release is on the System Controller and has no
+        pre-upgrade-deploy metapackages, otherwise `False`.
+    """
+    return any(
+        release["release_id"] == release_id and not release.get("pre_upgrade_deploy")
+        for release in _get_system_controller_software_list()
+    )
+
+
+def check_version_for_sw_deploy_strategy(
+    version: str, pre_upgrade_deploy: bool = False
+) -> bool:
     """Check if version is valid for sw_deploy strategy
 
     This function checks if a given release version is valid to be deployed
@@ -1635,8 +1719,13 @@ def check_version_for_sw_deploy_strategy(version: str) -> bool:
     For releases equal to or greater than the System Controller release,
     the state should be deployed.
 
+    For a pre-upgrade-deploy, the release is a major release that is still
+    available on the System Controller, so instead it is valid when its
+    pre-upgrade-deploy metapackages are deployed on the System Controller.
+
     Args:
         version (str): The requested software version
+        pre_upgrade_deploy (bool): whether this is a pre-upgrade-deploy
 
     Returns:
         bool: `True` if software version is lower than System Controller
@@ -1645,7 +1734,17 @@ def check_version_for_sw_deploy_strategy(version: str) -> bool:
 
     """
     software_list = _get_system_controller_software_list()
+
+    if pre_upgrade_deploy:
+        return any(
+            release["release_id"] == version and is_pre_upgrade_deploy_deployed(release)
+            for release in software_list
+        )
+
     major_release = get_major_release(version)
+    # A release ID without a major release (e.g. a typo) is not valid
+    if not major_release:
+        return False
     # For N release the state must be deployed or deployed-partial, the latter
     # enabling the deployment of specific metapackages in the subclouds.
     state_filter = [software_v1.DEPLOYED, software_v1.DEPLOYED_PARTIAL]
@@ -1660,6 +1759,53 @@ def check_version_for_sw_deploy_strategy(version: str) -> bool:
 
     # Check if the requested version is in the list of installed releases
     return version in installed_releases
+
+
+def get_invalid_metapackages_for_sw_deploy_strategy(
+    metapackages: List[str],
+) -> List[str]:
+    """Get the metapackage overrides that are not valid for sw_deploy strategy
+
+    A metapackage (e.g. distcloud_26.10.1) is valid when a release on the
+    System Controller has it, which prevents a typo or a metapackage that
+    does not exist. Its major release must also be installed on the System
+    Controller, with the same state rules of
+    check_version_for_sw_deploy_strategy.
+
+    Args:
+        metapackages (list): The requested metapackage releases
+
+    Returns:
+        list: The metapackage releases that are not valid, in the requested
+        order. Empty if all of them are valid.
+    """
+    software_list = _get_system_controller_software_list()
+    system_controller_metapackages = {
+        metapackage_id
+        for release in software_list
+        for metapackage_id in (release.get("metapackages") or {})
+    }
+
+    invalid = []
+    for metapackage in metapackages:
+        major_release = get_major_release(metapackage)
+        if not major_release or metapackage not in system_controller_metapackages:
+            invalid.append(metapackage)
+            continue
+
+        state_filter = [software_v1.DEPLOYED, software_v1.DEPLOYED_PARTIAL]
+        if major_release < tsc.SW_VERSION:
+            state_filter = []
+
+        installed_releases = get_major_releases(
+            get_systemcontroller_installed_releases_ids(
+                software_list, key="release_id", state=state_filter
+            )
+        )
+        if major_release not in installed_releases:
+            invalid.append(metapackage)
+
+    return invalid
 
 
 def check_version_for_prestage(
@@ -2350,20 +2496,30 @@ def is_major_release(version):
     return 0 <= MM <= 99 and 0 <= mm <= 99
 
 
-def get_major_release(version: str) -> str:
+def get_major_release(version: str) -> Optional[str]:
     """Returns the YY.MM portion of the given release version or ID string
 
     Args:
-        version: The release version: 25.09.0 or release ID: stx-25.09.0
+        version: The release version (e.g. 25.09.0), a product release ID
+            (e.g. stx-25.09.0) or a metapackage ID (e.g. distcloud_26.10.1).
 
     Returns:
         str: The extracted major.minor version in the format MM.mm, or
              None if not found.
     """
-    if "-" in version:
-        version = version.split("-")[1]
-    split_version = version.split(".")
-    return ".".join(split_version[0:2])
+    # Product release IDs use a dash prefix (stx-25.09.0) while metapackage
+    # IDs use an underscore prefix (distcloud_26.10.1). A metapackage name can
+    # itself contain a version (e.g. k8s-1.32.2-controlplane_26.10.0), so the
+    # release version is the one at the end of the string, after the last
+    # separator. Match the MM.mm portion anchored to that trailing version.
+    match = re.search(r"[-_](\d{1,2}\.\d{1,2})(?:\.\d+)*$", version)
+    if match:
+        return match.group(1)
+    # No separator prefix: the string is a bare version (e.g. 25.09.0).
+    match = re.match(r"(\d{1,2}\.\d{1,2})", version)
+    if match:
+        return match.group(1)
+    return None
 
 
 def get_minor_release(release_id: str) -> str:
@@ -2444,35 +2600,52 @@ def get_major_releases(releases):
     return major_releases
 
 
+# Prefix for the pre-upgrade-deploy metapackage IDs returned by
+# get_deployed_metapackages. They share their IDs with the regular
+# metapackages of the same release, so the prefix keeps them apart.
+PRE_UPGRADE_DEPLOY_METAPACKAGE_PREFIX = "pre-"
+
+
 def get_deployed_metapackages(software_list: list) -> set:
-    """Get the deployed metapackages of the deployed-partial releases.
+    """Get the deployed metapackages from a software list.
 
     A release in the deployed-partial state exposes a per-metapackage
-    state under its "metapackages" field. This collects the IDs of the
-    metapackages that are currently deployed, so that two systems can be
-    compared to decide whether they have the same metapackages applied.
+    state under its "metapackages" field, and a release with a
+    pre-upgrade-deploy exposes the state of those metapackages under its
+    "pre_upgrade_deploy" field. This collects the IDs of the metapackages
+    that are currently deployed, so that two systems can be compared to
+    decide whether they have the same metapackages applied.
 
-    Only releases in the deployed-partial state are considered. A fully
-    deployed release also reports its metapackages in the USM API, but all
-    of them are deployed by definition, so they carry nothing to compare.
-    Ignoring them keeps the result empty when there is no deployed-partial
-    release, so the audit payload sent to N-1/N-2 subclouds does not carry a
-    field their dcagent does not understand.
+    The regular metapackages are only collected for releases in the
+    deployed-partial state. A fully deployed release also reports its
+    metapackages in the USM API, but all of them are deployed by
+    definition, so they carry nothing to compare.
+
+    The pre-upgrade-deploy metapackages are collected regardless of the
+    release state, since their release is not deployed on the system yet.
+    They share their IDs with the regular metapackages of the same
+    release, so they are returned with the
+    PRE_UPGRADE_DEPLOY_METAPACKAGE_PREFIX prefix.
 
     :param software_list: list of software releases from the USM API.
 
-    :returns: set of metapackage IDs that are in the deployed state, for
-        releases in the deployed-partial state.
+    :returns: set of metapackage IDs that are in the deployed state.
     """
     deployed_metapackages = set()
 
     for release in software_list:
-        if release.get("state") != software_v1.DEPLOYED_PARTIAL:
-            continue
-        metapackages = release.get("metapackages") or {}
-        for metapackage_id, metapackage in metapackages.items():
+        if release.get("state") == software_v1.DEPLOYED_PARTIAL:
+            metapackages = release.get("metapackages") or {}
+            for metapackage_id, metapackage in metapackages.items():
+                if metapackage.get("state") == software_v1.DEPLOYED:
+                    deployed_metapackages.add(metapackage_id)
+
+        pre_upgrade_deploy = release.get("pre_upgrade_deploy") or {}
+        for metapackage_id, metapackage in pre_upgrade_deploy.items():
             if metapackage.get("state") == software_v1.DEPLOYED:
-                deployed_metapackages.add(metapackage_id)
+                deployed_metapackages.add(
+                    f"{PRE_UPGRADE_DEPLOY_METAPACKAGE_PREFIX}{metapackage_id}"
+                )
 
     return deployed_metapackages
 
@@ -2756,6 +2929,8 @@ def format_address(ip_address: str) -> str:
 
 def validate_software_strategy(payload: dict):
     release_id = payload.get(consts.EXTRA_ARGS_RELEASE_ID)
+    metapackage_overrides = payload.get(consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES)
+    pre_upgrade_deploy = payload.get(consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY)
     snapshot = payload.get(consts.EXTRA_ARGS_SNAPSHOT)
     rollback = payload.get(consts.EXTRA_ARGS_ROLLBACK)
     with_delete = payload.get(consts.EXTRA_ARGS_WITH_DELETE)
@@ -2773,6 +2948,7 @@ def validate_software_strategy(payload: dict):
     validate_bool_param(consts.EXTRA_ARGS_WITH_PRESTAGE, with_prestage)
     validate_bool_param(consts.EXTRA_ARGS_CLEANUP, cleanup)
     validate_bool_param(consts.EXTRA_ARGS_DELETE, delete)
+    validate_bool_param(consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY, pre_upgrade_deploy)
 
     # Merge "with_delete" into "delete" for backward compatibility
     if with_delete:
@@ -2788,17 +2964,59 @@ def validate_software_strategy(payload: dict):
         message = "The with_prestage option is required when using sysadmin_password"
         pecan.abort(400, _(message))
 
-    if not (rollback or cleanup):
-        if not release_id:
+    if metapackage_overrides is not None:
+        if isinstance(metapackage_overrides, str):
+            metapackage_overrides = [metapackage_overrides]
+        if not isinstance(metapackage_overrides, list) or not all(
+            isinstance(item, str) and item for item in metapackage_overrides
+        ):
             message = (
-                "Release ID is required for strategy type: "
-                f"{consts.SW_UPDATE_TYPE_SOFTWARE}."
+                f"Invalid {consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES}: it must be a "
+                "list of metapackage releases."
             )
             pecan.abort(400, _(message))
-        elif not check_version_for_sw_deploy_strategy(release_id):
+        payload[consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES] = metapackage_overrides
+
+    if not (rollback or cleanup):
+        # If no release ID is specified, the product release currently
+        # deployed on the System Controller is used.
+        if not release_id:
+            release_id = get_systemcontroller_deployed_release_id()
+            if not release_id:
+                message = (
+                    "Release ID is required for strategy type: "
+                    f"{consts.SW_UPDATE_TYPE_SOFTWARE}, since no deployed release "
+                    "was found in the SystemController."
+                )
+                pecan.abort(400, _(message))
+            payload[consts.EXTRA_ARGS_RELEASE_ID] = release_id
+
+        if pre_upgrade_deploy and is_release_without_pre_upgrade_deploy(release_id):
+            message = (
+                f"The {consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY} option is only "
+                "applicable to a major or patched major release. Release ID: "
+                f"{release_id} has no pre-upgrade-deploy metapackages."
+            )
+            pecan.abort(400, _(message))
+
+        if not check_version_for_sw_deploy_strategy(
+            release_id, pre_upgrade_deploy=pre_upgrade_deploy
+        ):
             message = (
                 f"Release ID: {release_id} not found or not deployed in "
                 "the SystemController"
+            )
+            pecan.abort(400, _(message))
+
+        invalid_metapackages = (
+            get_invalid_metapackages_for_sw_deploy_strategy(metapackage_overrides)
+            if metapackage_overrides
+            else []
+        )
+        if invalid_metapackages:
+            message = (
+                f"Metapackage overrides: {', '.join(invalid_metapackages)} not "
+                "found or not deployed in the SystemController"
             )
             pecan.abort(400, _(message))
 
@@ -2816,17 +3034,32 @@ def validate_software_strategy(payload: dict):
         )
         pecan.abort(400, _(message))
 
-    if rollback and (release_id or cleanup or kube_upgrade or with_prestage):
+    if rollback and (
+        release_id
+        or metapackage_overrides
+        or pre_upgrade_deploy
+        or cleanup
+        or kube_upgrade
+        or with_prestage
+    ):
         message = (
             "Option rollback cannot be used with any of the following options: "
-            "release_id, cleanup, kube_upgrade or with_prestage."
+            "release_id, metapackage_overrides, pre_upgrade_deploy, cleanup, "
+            "kube_upgrade or with_prestage."
         )
         pecan.abort(400, _(message))
 
-    if cleanup and (release_id or with_prestage or kube_upgrade):
+    if cleanup and (
+        release_id
+        or metapackage_overrides
+        or pre_upgrade_deploy
+        or with_prestage
+        or kube_upgrade
+    ):
         message = (
             "Option cleanup cannot be used with any of the following options: "
-            "release_id, with_prestage or kube_upgrade."
+            "release_id, metapackage_overrides, pre_upgrade_deploy, with_prestage "
+            "or kube_upgrade."
         )
         pecan.abort(400, _(message))
 

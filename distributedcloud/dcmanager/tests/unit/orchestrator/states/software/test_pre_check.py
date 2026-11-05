@@ -762,3 +762,251 @@ class TestPreCheckStateDuplex(TestPreCheckStateBase):
         self._setup_and_assert(self.on_success_state_license)
 
         self.software_client.list.assert_called()
+
+
+FAKE_PRE_UPGRADE_DEPLOY_DEPLOYED = {
+    "etcd-3.5.26_27.03.0": {"state": "deployed"},
+    "k8s-1.34.1-controlplane_27.03.0": {"state": "deployed"},
+}
+
+FAKE_PRE_UPGRADE_DEPLOY_AVAILABLE = {
+    "etcd-3.5.26_27.03.0": {"state": "available"},
+    "k8s-1.34.1-controlplane_27.03.0": {"state": "available"},
+}
+
+
+class TestPreCheckStateMetapackages(TestPreCheckStateBase):
+    """Tests for the pre-check of a metapackage overrides deployment"""
+
+    def _set_metapackage_overrides(self, metapackage_overrides):
+        self.strategy = fake_strategy.update_fake_strategy(
+            self.ctx,
+            self.strategy_type,
+            additional_args={
+                consts.EXTRA_ARGS_RELEASE_ID: "starlingx-25.09.0",
+                consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES: metapackage_overrides,
+            },
+        )
+
+    def test_pre_check_metapackage_not_deployed(self):
+        """A metapackage not yet deployed in the subcloud proceeds to VIM."""
+
+        self._set_metapackage_overrides(["distcloud_25.09.1"])
+        self.software_client.list.return_value = [
+            {
+                "release_id": "starlingx-25.09.0",
+                "state": "deployed",
+                "sw_version": "25.09.0",
+            },
+            {
+                "release_id": "starlingx-25.09.1",
+                "state": "deployed-partial",
+                "sw_version": "25.09.1",
+                "metapackages": {"distcloud_25.09.1": {"state": "available"}},
+            },
+        ]
+
+        self._setup_and_assert(self.on_success_state)
+
+    def test_pre_check_metapackages_already_deployed_across_releases(self):
+        """Metapackages of different releases already deployed -> complete."""
+
+        self._set_metapackage_overrides(["infra_25.09.0", "distcloud_25.09.1"])
+        self.software_client.list.return_value = [
+            {
+                "release_id": "starlingx-25.09.0",
+                "state": "deployed",
+                "sw_version": "25.09.0",
+                "metapackages": {"infra_25.09.0": {"state": "deployed"}},
+            },
+            {
+                "release_id": "starlingx-25.09.1",
+                "state": "deployed-partial",
+                "sw_version": "25.09.1",
+                "metapackages": {"distcloud_25.09.1": {"state": "deployed"}},
+            },
+        ]
+
+        self._setup_and_assert(self.on_success_state_complete)
+
+    def test_pre_check_fail_metapackage_release_not_prestaged(self):
+        """A metapackage whose release is missing in the subcloud fails."""
+
+        self._set_metapackage_overrides(
+            ["distcloud_25.09.1", "infra_25.09.2", "base_25.09.3"]
+        )
+        self.software_client.list.return_value = FAKE_SUBCLOUD_RELEASES
+
+        self._setup_and_assert(consts.STRATEGY_STATE_FAILED)
+        # All the missing metapackages are reported
+        self._assert_error(
+            f"{self.current_state}: Failed for subcloud {self.subcloud.name}: "
+            "Releases infra_25.09.2, base_25.09.3 are not prestaged."
+        )
+        self.vim_client.create_strategy.assert_not_called()
+
+    def test_pre_check_fail_invalid_release_id(self):
+        """A release ID without a major release fails the pre-check."""
+
+        self.strategy = fake_strategy.update_fake_strategy(
+            self.ctx,
+            self.strategy_type,
+            additional_args={consts.EXTRA_ARGS_RELEASE_ID: "starlingx"},
+        )
+
+        self._setup_and_assert(consts.STRATEGY_STATE_FAILED)
+        self._assert_error(
+            f"{self.current_state}: Failed for subcloud {self.subcloud.name}: "
+            "Invalid release ID starlingx in the strategy."
+        )
+        self.vim_client.create_strategy.assert_not_called()
+
+    def test_pre_check_metapackage_release_not_prestaged_with_prestage(self):
+        """A metapackage whose release is missing goes to prestage if requested."""
+
+        self.strategy = fake_strategy.update_fake_strategy(
+            self.ctx,
+            self.strategy_type,
+            additional_args={
+                consts.EXTRA_ARGS_RELEASE_ID: "starlingx-25.09.0",
+                consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES: ["infra_25.09.2"],
+                consts.EXTRA_ARGS_WITH_PRESTAGE: True,
+            },
+        )
+        self.software_client.list.return_value = FAKE_SUBCLOUD_RELEASES
+
+        self._setup_and_assert(consts.STRATEGY_STATE_PRESTAGE_PRE_CHECK)
+
+    def test_pre_check_fail_release_id_not_deployed_in_subcloud(self):
+        """The release ID not deployed in the subcloud fails."""
+
+        self.strategy = fake_strategy.update_fake_strategy(
+            self.ctx,
+            self.strategy_type,
+            additional_args={
+                consts.EXTRA_ARGS_RELEASE_ID: "starlingx-25.09.1",
+                consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES: ["distcloud_25.09.1"],
+            },
+        )
+        self.software_client.list.return_value = FAKE_SUBCLOUD_RELEASES
+
+        self._setup_and_assert(consts.STRATEGY_STATE_FAILED)
+        self._assert_error(
+            f"{self.current_state}: Failed for subcloud {self.subcloud.name}: Release "
+            "starlingx-25.09.1 is not deployed in subcloud. Metapackage overrides "
+            "require the subcloud to be running the release ID."
+        )
+        self.vim_client.create_strategy.assert_not_called()
+
+    def test_pre_check_fail_subcloud_on_another_major_release(self):
+        """The subcloud running another major release fails."""
+
+        self._set_metapackage_overrides(["distcloud_25.09.1"])
+        self.strategy_step.subcloud.software_version = "24.09"
+
+        self._setup_and_assert(consts.STRATEGY_STATE_FAILED)
+        self._assert_error(
+            f"{self.current_state}: Failed for subcloud {self.subcloud.name}: "
+            "Metapackage overrides require the subcloud to be running release "
+            "starlingx-25.09.0."
+        )
+        self.vim_client.create_strategy.assert_not_called()
+
+
+class TestPreCheckStatePreUpgradeDeploy(TestPreCheckStateBase):
+    """Tests for the pre-check of a pre-upgrade-deploy"""
+
+    def setUp(self):
+        super().setUp()
+
+        self.strategy = fake_strategy.update_fake_strategy(
+            self.ctx,
+            self.strategy_type,
+            additional_args={
+                consts.EXTRA_ARGS_RELEASE_ID: "starlingx-27.03.0",
+                consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY: True,
+            },
+        )
+        self.mock_read_from_cache.return_value = [
+            {
+                "release_id": "starlingx-27.03.0",
+                "state": "available",
+                "sw_version": "27.03.0",
+                "pre_upgrade_deploy": FAKE_PRE_UPGRADE_DEPLOY_DEPLOYED,
+            },
+        ]
+
+    def _set_subcloud_pre_upgrade_deploy(self, pre_upgrade_deploy):
+        self.software_client.list.return_value = [
+            {
+                "release_id": "starlingx-25.09.0",
+                "state": "deployed",
+                "sw_version": "25.09.0",
+            },
+            {
+                "release_id": "starlingx-27.03.0",
+                "state": "available",
+                "sw_version": "27.03.0",
+                "pre_upgrade_deploy": pre_upgrade_deploy,
+            },
+        ]
+
+    def test_pre_check_pre_upgrade_deploy_success(self):
+        """A pre-upgrade-deploy skips the major upgrade checks."""
+
+        self._set_subcloud_pre_upgrade_deploy(FAKE_PRE_UPGRADE_DEPLOY_AVAILABLE)
+
+        self._setup_and_assert(self.on_success_state)
+
+        # Not a major upgrade: no install license and no active controller check
+        self.sysinv_client.get_host.assert_not_called()
+
+    def test_pre_check_pre_upgrade_deploy_already_deployed(self):
+        """Pre-upgrade-deploy already deployed in the subcloud -> complete."""
+
+        self._set_subcloud_pre_upgrade_deploy(FAKE_PRE_UPGRADE_DEPLOY_DEPLOYED)
+
+        self._setup_and_assert(self.on_success_state_complete)
+
+    def test_pre_check_fail_pre_upgrade_deploy_not_deployed_regionone(self):
+        """Pre-upgrade-deploy not deployed in RegionOne fails."""
+
+        self.mock_read_from_cache.return_value = [
+            {
+                "release_id": "starlingx-27.03.0",
+                "state": "available",
+                "sw_version": "27.03.0",
+                "pre_upgrade_deploy": FAKE_PRE_UPGRADE_DEPLOY_AVAILABLE,
+            },
+        ]
+
+        self._setup_and_assert(consts.STRATEGY_STATE_FAILED)
+        self._assert_error(
+            f"{self.current_state}: Failed for subcloud {self.subcloud.name}: Release "
+            "starlingx-27.03.0 not found or not deployed in RegionOne"
+        )
+
+    def test_pre_check_fail_pre_upgrade_deploy_subcloud_on_same_major(self):
+        """A subcloud already running the major release of the release ID fails."""
+
+        self._set_subcloud_pre_upgrade_deploy(FAKE_PRE_UPGRADE_DEPLOY_AVAILABLE)
+        self.strategy_step.subcloud.software_version = "27.03"
+
+        self._setup_and_assert(consts.STRATEGY_STATE_FAILED)
+        self._assert_error(
+            f"{self.current_state}: Failed for subcloud {self.subcloud.name}: "
+            "Pre-upgrade-deploy of starlingx-27.03.0 requires the subcloud to be "
+            "running a major release earlier than 27.03."
+        )
+        self.vim_client.create_strategy.assert_not_called()
+
+    def test_pre_check_fail_pre_upgrade_deploy_not_prestaged(self):
+        """The major release missing in the subcloud fails as not prestaged."""
+
+        self.software_client.list.return_value = FAKE_SUBCLOUD_RELEASES_NOT_PRESTAGED
+
+        self._setup_and_assert(consts.STRATEGY_STATE_FAILED)
+        self._assert_error(
+            f"{self.current_state}: Failed for subcloud {self.subcloud.name}: Release "
+            "starlingx-27.03.0 is not prestaged."
+        )

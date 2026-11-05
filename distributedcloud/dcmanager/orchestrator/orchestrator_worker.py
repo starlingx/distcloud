@@ -678,17 +678,21 @@ class OrchestratorWorker(object):
                     # In the case of a cleanup or rollback strategy,
                     # release_id is None, so we need to skip this check,
                     # otherwise get_major_release will throw an exception.
+                    release_id = strategy.extra_args.get(consts.EXTRA_ARGS_RELEASE_ID)
                     if (
                         self.strategy_type == consts.SW_UPDATE_TYPE_SOFTWARE
-                        and strategy.extra_args.get(consts.EXTRA_ARGS_RELEASE_ID)
+                        and release_id
                         and self.strategies[self.strategy_type].is_major_release_upgrade
                         is None
                     ):
-                        self.strategies[self.strategy_type].is_major_release_upgrade = (
-                            step.subcloud.software_version
-                            < utils.get_major_release(
-                                strategy.extra_args.get(consts.EXTRA_ARGS_RELEASE_ID)
-                            )
+                        # A pre-upgrade-deploy is applied on the current
+                        # release, so it is never a major release upgrade.
+                        self.strategies[
+                            self.strategy_type
+                        ].is_major_release_upgrade = not strategy.extra_args.get(
+                            consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY
+                        ) and step.subcloud.software_version < utils.get_major_release(
+                            release_id
                         )
 
                     # We are just getting started, enter the first state

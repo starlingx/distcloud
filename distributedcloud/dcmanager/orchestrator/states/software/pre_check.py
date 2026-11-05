@@ -132,25 +132,48 @@ class PreCheckState(BaseState):
             return self.next_state
 
         release_id = extra_args.get(consts.EXTRA_ARGS_RELEASE_ID)
+        metapackage_overrides = utils.get_sw_deploy_metapackage_overrides(extra_args)
+        pre_upgrade_deploy = extra_args.get(consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY)
+        major_release = utils.get_major_release(release_id) if release_id else None
+        if not major_release:
+            details = f"Invalid release ID {release_id} in the strategy."
+            self.handle_exception(
+                strategy_step,
+                details,
+                exceptions.SoftwarePreCheckFailedException,
+            )
 
-        major_release = utils.get_major_release(release_id)
-
-        # Remove state restriction for N-1 release
-        state_filter = (
-            None if major_release < utils.tsc.SW_VERSION else software_v1.DEPLOYED
-        )
-
-        # Get the release with release_id in RegionOne releases
-        regionone_releases = self._read_from_cache(
-            cache_specifications.REGION_ONE_RELEASE_USM_CACHE_TYPE,
-            release_id=release_id,
-            state=state_filter,
-        )
+        if pre_upgrade_deploy:
+            # A pre-upgrade-deploy targets a major release that is still
+            # available on RegionOne, so the release is valid once its
+            # pre-upgrade-deploy metapackages are deployed there.
+            regionone_releases = self._read_from_cache(
+                cache_specifications.REGION_ONE_RELEASE_USM_CACHE_TYPE,
+                release_id=release_id,
+            )
+            release_found = any(
+                utils.is_pre_upgrade_deploy_deployed(rel) for rel in regionone_releases
+            )
+        else:
+            # Remove state restriction for N-1 release. A deployed-partial
+            # release is also accepted, enabling the deployment of metapackages.
+            state_filter = (
+                None
+                if major_release < utils.tsc.SW_VERSION
+                else [software_v1.DEPLOYED, software_v1.DEPLOYED_PARTIAL]
+            )
+            # Get the release with release_id in RegionOne releases
+            regionone_releases = self._read_from_cache(
+                cache_specifications.REGION_ONE_RELEASE_USM_CACHE_TYPE,
+                release_id=release_id,
+                state=state_filter,
+            )
+            release_found = bool(regionone_releases)
 
         self.debug_log(strategy_step, f"RegionOne release: {regionone_releases}")
 
         # Check if the release is in RegionOne
-        if not regionone_releases:
+        if not release_found:
             details = f"Release {release_id} not found or not deployed in RegionOne"
             self.handle_exception(
                 strategy_step,
@@ -158,19 +181,65 @@ class PreCheckState(BaseState):
                 exceptions.SoftwarePreCheckFailedException,
             )
 
+        # The pre-upgrade-deploy prepares the upgrade to the major release of
+        # the release ID, so the subcloud must be running an earlier (N-1 or
+        # N-2) major release.
+        if (
+            pre_upgrade_deploy
+            and strategy_step.subcloud.software_version >= major_release
+        ):
+            details = (
+                f"Pre-upgrade-deploy of {release_id} requires the subcloud to be "
+                f"running a major release earlier than {major_release}."
+            )
+            self.handle_exception(
+                strategy_step,
+                details,
+                exceptions.SoftwarePreCheckFailedException,
+            )
+
+        # The metapackage overrides are deployed on top of the release ID, so
+        # the subcloud must be running the major release of the release ID.
+        if (
+            metapackage_overrides
+            and strategy_step.subcloud.software_version != major_release
+        ):
+            details = (
+                "Metapackage overrides require the subcloud to be running "
+                f"release {release_id}."
+            )
+            self.handle_exception(
+                strategy_step,
+                details,
+                exceptions.SoftwarePreCheckFailedException,
+            )
+
         # We should skip the install_license state if it's a minor release.
-        if strategy_step.subcloud.software_version == major_release:
+        # A pre-upgrade-deploy is applied on the current release, so it is not
+        # a major upgrade either.
+        if pre_upgrade_deploy or (
+            strategy_step.subcloud.software_version == major_release
+        ):
             self.override_next_state(consts.STRATEGY_STATE_SW_CREATE_VIM_STRATEGY)
         else:
             # TODO(nicodemos): Remove this once upgrades can be started from either
             # controller (currently only works when controller-0 is active).
             self._check_active_controller(strategy_step)
 
-        self.info_log(strategy_step, f"Check prestaged data for release: {release_id}")
-        self._check_prestaged_data(
-            strategy_step,
-            release_id,
-        )
+        if metapackage_overrides:
+            self.info_log(
+                strategy_step,
+                f"Check metapackage overrides {metapackage_overrides} on top of "
+                f"release: {release_id}",
+            )
+            self._check_metapackage_overrides(
+                strategy_step, release_id, metapackage_overrides
+            )
+        else:
+            self.info_log(
+                strategy_step, f"Check prestaged data for release: {release_id}"
+            )
+            self._check_prestaged_data(strategy_step, release_id)
 
         return self.next_state
 
@@ -278,15 +347,8 @@ class PreCheckState(BaseState):
             SoftwarePreCheckFailedException: If prestaged data is required but not
                                              found.
         """
-
-        def get_subcloud_release(releases, release_id):
-            for release in releases:
-                if release["release_id"] == release_id:
-                    return release
-            return None
-
         subcloud_releases = self._get_subcloud_releases(strategy_step)
-        release = get_subcloud_release(subcloud_releases, release_id)
+        release = self._get_subcloud_release_by_id(subcloud_releases, release_id)
         if release:
             # Verify whether the subcloud has already deployed the release or if cleanup
             # of the available releases is still pending.
@@ -296,15 +358,132 @@ class PreCheckState(BaseState):
             if next_state:
                 self.override_next_state(next_state)
         else:
-            details = f"Release {release_id} is not prestaged."
-            if not self.strategy.extra_args.get(consts.EXTRA_ARGS_WITH_PRESTAGE):
-                self.handle_exception(
-                    strategy_step,
-                    details,
-                    exceptions.SoftwarePreCheckFailedException,
-                )
-            self.info_log(strategy_step, details)
-            self.override_next_state(consts.STRATEGY_STATE_PRESTAGE_PRE_CHECK)
+            self._handle_not_prestaged(strategy_step, release_id)
+
+    def _check_metapackage_overrides(
+        self, strategy_step, release_id, metapackage_overrides
+    ):
+        """Check the subcloud releases for a metapackage overrides deployment.
+
+        The metapackage overrides are deployed on top of the release ID, so the
+        release ID must be deployed on the subcloud, and every metapackage must
+        be shipped by a release present in the subcloud. A metapackage (e.g.
+        infra_26.10.2) is shipped by the release with the same version (e.g.
+        starlingx-26.10.2), since it only exists in the subcloud once that
+        release is prestaged.
+
+        Args:
+            strategy_step: The current strategy step.
+            release_id (str): The release ID the metapackages are deployed on.
+            metapackage_overrides (list): The metapackage releases to deploy.
+
+        Raises:
+            SoftwarePreCheckFailedException: If the release ID is not deployed
+                on the subcloud, or if prestaged data is required but not found.
+        """
+        subcloud_releases = self._get_subcloud_releases(strategy_step)
+
+        release = self._get_subcloud_release_by_id(subcloud_releases, release_id)
+        if not release or release["state"] != software_v1.DEPLOYED:
+            details = (
+                f"Release {release_id} is not deployed in subcloud. Metapackage "
+                "overrides require the subcloud to be running the release ID."
+            )
+            self.handle_exception(
+                strategy_step,
+                details,
+                exceptions.SoftwarePreCheckFailedException,
+            )
+
+        missing = [
+            item
+            for item in metapackage_overrides
+            if self._get_metapackage_release(subcloud_releases, item) is None
+        ]
+        if missing:
+            self._handle_not_prestaged(strategy_step, missing)
+        elif self._metapackages_already_deployed(
+            subcloud_releases, metapackage_overrides
+        ):
+            details = (
+                f"Metapackages {metapackage_overrides} are already deployed in "
+                "subcloud."
+            )
+            self.warn_log(strategy_step, details)
+            self.override_next_state(consts.STRATEGY_STATE_COMPLETE)
+
+    def _handle_not_prestaged(self, strategy_step, items):
+        """Handle releases or metapackages that are not prestaged in the subcloud.
+
+        The precheck fails, unless the with_prestage option is enabled, in which
+        case the prestage is executed first.
+
+        Args:
+            strategy_step: The current strategy step.
+            items (str | list): The release or the metapackages not prestaged.
+        """
+        if isinstance(items, str):
+            details = f"Release {items} is not prestaged."
+        else:
+            details = f"Releases {', '.join(items)} are not prestaged."
+        if not self.strategy.extra_args.get(consts.EXTRA_ARGS_WITH_PRESTAGE):
+            self.handle_exception(
+                strategy_step,
+                details,
+                exceptions.SoftwarePreCheckFailedException,
+            )
+        self.info_log(strategy_step, details)
+        self.override_next_state(consts.STRATEGY_STATE_PRESTAGE_PRE_CHECK)
+
+    @staticmethod
+    def _get_subcloud_release_by_id(subcloud_releases, release_id):
+        """Return the subcloud release with the given release ID, if any."""
+        for release in subcloud_releases:
+            if release["release_id"] == release_id:
+                return release
+        return None
+
+    @staticmethod
+    def _get_release_version(release_id):
+        """Return the trailing MM.mm.pp version of a release or metapackage id.
+
+        The version is anchored to the end of the id, since a metapackage name
+        can itself contain a version (e.g. k8s-1.32.2-controlplane_26.10.0).
+        Returns None when the id has no MM.mm.pp version.
+        """
+        match = re.search(r"(\d{1,2}\.\d{1,2}\.\d+)$", release_id)
+        return match.group(1) if match else None
+
+    def _get_metapackage_release(self, subcloud_releases, metapackage):
+        """Return the subcloud release that ships the requested metapackage.
+
+        A metapackage matches the release with the same version.
+        """
+        version = self._get_release_version(metapackage)
+        if not version:
+            return None
+        for release in subcloud_releases:
+            if release.get("sw_version") == version:
+                return release
+        return None
+
+    @staticmethod
+    def _metapackages_already_deployed(subcloud_releases, metapackages):
+        """Check whether all requested metapackages are deployed in the subcloud.
+
+        The metapackage state is read from the "metapackages" field of every
+        subcloud release, since the requested metapackages can belong to
+        different releases. The comparison is done on a normalized id so the
+        dash and underscore forms (e.g. distcloud-26.10.1 and
+        distcloud_26.10.1) match.
+        """
+        deployed = {
+            mp_id.replace("_", "-")
+            for release in subcloud_releases
+            for mp_id, mp in (release.get("metapackages") or {}).items()
+            if mp.get("state") == software_v1.DEPLOYED
+        }
+        return all(item.replace("_", "-") in deployed for item in metapackages)
 
     def _process_releases_state(
         self, strategy_step, subcloud_releases, release, release_id
@@ -331,6 +510,18 @@ class PreCheckState(BaseState):
         Returns:
             Next sw-deploy-strategy state
         """
+        # For a pre-upgrade-deploy, the major release stays available in the
+        # subcloud, so the deployment is complete once its pre-upgrade-deploy
+        # metapackages are deployed. Otherwise create the VIM strategy.
+        if self.strategy.extra_args.get(consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY):
+            if utils.is_pre_upgrade_deploy_deployed(release):
+                details = (
+                    f"Pre-upgrade-deploy metapackages of {release_id} are "
+                    "already deployed in subcloud."
+                )
+                self.warn_log(strategy_step, details)
+                return consts.STRATEGY_STATE_COMPLETE
+            return None
 
         highest_release = max(
             (

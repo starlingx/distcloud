@@ -28,8 +28,13 @@ class FinishStrategyState(BaseState):
 
     @staticmethod
     def _get_software_version(subcloud_releases: list):
+        # A deployed-partial release is also considered deployed: it has a
+        # product release applied with only a subset of its metapackages.
         for release in subcloud_releases:
-            if release["state"] == "deployed":
+            if release["state"] in (
+                software_v1.DEPLOYED,
+                software_v1.DEPLOYED_PARTIAL,
+            ):
                 return utils.get_major_release(release["sw_version"])
 
     def _finalize_upgrade(self, strategy_step, subcloud_releases: list):
@@ -67,11 +72,13 @@ class FinishStrategyState(BaseState):
         )
 
         try:
-            # Retrieve deployed releases id from RegionOne cache
+            # Retrieve deployed releases id from RegionOne cache. A
+            # deployed-partial release is also considered deployed.
             regionone_deployed_releases_id = [
                 release["release_id"]
                 for release in self._read_from_cache(
-                    REGION_ONE_RELEASE_USM_CACHE_TYPE, state=software_v1.DEPLOYED
+                    REGION_ONE_RELEASE_USM_CACHE_TYPE,
+                    state=[software_v1.DEPLOYED, software_v1.DEPLOYED_PARTIAL],
                 )
             ]
             self.debug_log(

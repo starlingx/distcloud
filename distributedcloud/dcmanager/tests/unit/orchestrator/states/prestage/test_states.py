@@ -231,3 +231,62 @@ class TestPrestageImagesState(TestPrestage):
         extra_args["prestage-software-version"] = "22.3"
 
         self._setup_and_assert(consts.STRATEGY_STATE_COMPLETE, extra_args, True)
+
+
+class TestPrestageImagesStateForSwDeploy(TestPrestage):
+    """Test the prestage images state of a sw-deploy strategy with prestage"""
+
+    def setUp(self):
+        super().setUp()
+
+        self.strategy_type = consts.SW_UPDATE_TYPE_SOFTWARE
+        self.subcloud = db_api.subcloud_update(
+            self.ctx, self.subcloud.id, software_version="26.10"
+        )
+        self._setup_strategy_step(consts.STRATEGY_STATE_PRESTAGE_IMAGES)
+
+        mock_os_path_isdir = self._mock_object(os.path, "isdir")
+        mock_os_path_isdir.return_value = False
+        # The prestage of the images is covered by the TestPrestageImagesState,
+        # these tests only validate the next state of the sw-deploy strategy
+        self._mock_object(prestage, "prestage_images")
+
+    def _extra_args(self, release_id, **extra):
+        extra_args = copy.copy(REQUIRED_EXTRA_ARGS)
+        extra_args[consts.EXTRA_ARGS_WITH_PRESTAGE] = True
+        extra_args[consts.EXTRA_ARGS_RELEASE_ID] = release_id
+        extra_args.update(extra)
+        return extra_args
+
+    def test_prestage_images_major_release_installs_license(self):
+        """Test a major release upgrade goes to install license"""
+
+        self._setup_and_assert(
+            consts.STRATEGY_STATE_SW_INSTALL_LICENSE,
+            self._extra_args("starlingx-27.03.0"),
+            True,
+        )
+
+    def test_prestage_images_minor_release_skips_license(self):
+        """Test a minor release goes to create the VIM strategy"""
+
+        self._setup_and_assert(
+            consts.STRATEGY_STATE_SW_CREATE_VIM_STRATEGY,
+            self._extra_args("starlingx-26.10.1"),
+            True,
+        )
+
+    def test_prestage_images_pre_upgrade_deploy_skips_license(self):
+        """Test a pre-upgrade-deploy goes to create the VIM strategy
+
+        The pre-upgrade-deploy is applied on the current release, so it does
+        not install the license of the major release.
+        """
+
+        self._setup_and_assert(
+            consts.STRATEGY_STATE_SW_CREATE_VIM_STRATEGY,
+            self._extra_args(
+                "starlingx-27.03.0", **{consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY: True}
+            ),
+            True,
+        )

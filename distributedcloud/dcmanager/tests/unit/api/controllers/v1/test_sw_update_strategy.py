@@ -230,6 +230,20 @@ class BaseTestSwUpdateStrategyPost(BaseTestSwUpdateStrategyController):
         self.mock_check_version_for_sw_deploy_strategy.return_value = [
             True,
         ]
+        self.mock_get_invalid_metapackages = self._mock_object(
+            utils, "get_invalid_metapackages_for_sw_deploy_strategy"
+        )
+        self.mock_get_invalid_metapackages.return_value = []
+        self.mock_get_systemcontroller_deployed_release_id = self._mock_object(
+            utils, "get_systemcontroller_deployed_release_id"
+        )
+        self.mock_get_systemcontroller_deployed_release_id.return_value = (
+            fake_consts.RELEASE_ID
+        )
+        self.mock_is_release_without_pre_upgrade_deploy = self._mock_object(
+            utils, "is_release_without_pre_upgrade_deploy"
+        )
+        self.mock_is_release_without_pre_upgrade_deploy.return_value = False
 
 
 class TestSwUpdateStrategyPost(BaseTestSwUpdateStrategyPost):
@@ -544,7 +558,10 @@ class TestSwUpdateStrategyPost(BaseTestSwUpdateStrategyPost):
 class TestSwUpdateStrategyPostSoftware(BaseTestSwUpdateStrategyPost):
     """Test class for post requests with software strategy"""
 
-    RELEASE_ID_ERROR = "Release ID is required for strategy type: sw-deploy."
+    RELEASE_ID_ERROR = (
+        "Release ID is required for strategy type: sw-deploy, since no deployed "
+        "release was found in the SystemController."
+    )
     SNAPSHOT_ERROR = (
         "Option snapshot cannot be used with any of the following options: "
         "rollback or cleanup."
@@ -555,7 +572,13 @@ class TestSwUpdateStrategyPostSoftware(BaseTestSwUpdateStrategyPost):
     )
     ROLLBACK_ERROR = (
         "Option rollback cannot be used with any of the following options: "
-        "release_id, cleanup, kube_upgrade or with_prestage."
+        "release_id, metapackage_overrides, pre_upgrade_deploy, cleanup, "
+        "kube_upgrade or with_prestage."
+    )
+    CLEANUP_ERROR = (
+        "Option cleanup cannot be used with any of the following options: "
+        "release_id, metapackage_overrides, pre_upgrade_deploy, with_prestage "
+        "or kube_upgrade."
     )
 
     def base_post_software_succeeds_extra_args(
@@ -652,9 +675,201 @@ class TestSwUpdateStrategyPostSoftware(BaseTestSwUpdateStrategyPost):
         self.base_post_software_succeeds_extra_args(cleanup=True)
 
     def test_post_software_fails_without_extra_args(self):
-        """Test post of software strategy fails without extra args"""
+        """Test post of software strategy fails without extra args
+
+        The release ID defaults to the release deployed on the
+        SystemController, so it fails only when there is none.
+        """
+
+        self.mock_get_systemcontroller_deployed_release_id.return_value = None
 
         self.base_post_software_fails_extra_args(self.RELEASE_ID_ERROR)
+
+    def test_post_software_succeeds_without_release_id(self):
+        """Test the release deployed on the SystemController is the default"""
+
+        self.base_post_software_succeeds_extra_args()
+
+        payload = self.create_update_strategy.call_args[0][1]
+        self.assertEqual(payload[consts.EXTRA_ARGS_RELEASE_ID], fake_consts.RELEASE_ID)
+        self.mock_get_systemcontroller_deployed_release_id.assert_called_once()
+
+    def test_post_software_fails_release_id_not_deployed(self):
+        """Test post of software strategy fails with a release not deployed"""
+
+        self.mock_check_version_for_sw_deploy_strategy.return_value = False
+
+        self.base_post_software_fails_extra_args(
+            f"Release ID: {fake_consts.RELEASE_ID} not found or not deployed in "
+            "the SystemController",
+            release_id=fake_consts.RELEASE_ID,
+        )
+
+    def test_post_software_succeeds_metapackage_overrides(self):
+        """Test post of software strategy succeeds with metapackage overrides"""
+
+        self.params = {
+            "type": consts.SW_UPDATE_TYPE_SOFTWARE,
+            "subcloud-apply-type": consts.SUBCLOUD_APPLY_TYPE_PARALLEL,
+            "max-parallel-subclouds": "10",
+            "stop-on-failure": "true",
+            consts.EXTRA_ARGS_RELEASE_ID: fake_consts.RELEASE_ID,
+            consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES: [
+                "infra_25.09.1",
+                "distcloud_25.09.1",
+            ],
+        }
+        response = self._send_request()
+
+        self._assert_response(response)
+        self.create_update_strategy.assert_called_once()
+        self.mock_get_invalid_metapackages.assert_called_once_with(
+            ["infra_25.09.1", "distcloud_25.09.1"]
+        )
+
+    def test_post_software_fails_metapackage_overrides_not_deployed(self):
+        """Test post of software strategy fails with metapackages not deployed"""
+
+        self.mock_get_invalid_metapackages.return_value = ["infra_25.09.1"]
+        self.params = {
+            "type": consts.SW_UPDATE_TYPE_SOFTWARE,
+            "subcloud-apply-type": consts.SUBCLOUD_APPLY_TYPE_PARALLEL,
+            "max-parallel-subclouds": "10",
+            "stop-on-failure": "true",
+            consts.EXTRA_ARGS_RELEASE_ID: fake_consts.RELEASE_ID,
+            consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES: ["infra_25.09.1"],
+        }
+        response = self._send_request()
+
+        self._assert_pecan_and_response(
+            response,
+            http.client.BAD_REQUEST,
+            "Metapackage overrides: infra_25.09.1 not found or not deployed in "
+            "the SystemController",
+        )
+        self.create_update_strategy.assert_not_called()
+
+    def test_post_software_fails_invalid_metapackage_overrides(self):
+        """Test post of software strategy fails with invalid metapackage overrides"""
+
+        self.params = {
+            "type": consts.SW_UPDATE_TYPE_SOFTWARE,
+            "subcloud-apply-type": consts.SUBCLOUD_APPLY_TYPE_PARALLEL,
+            "max-parallel-subclouds": "10",
+            "stop-on-failure": "true",
+            consts.EXTRA_ARGS_RELEASE_ID: fake_consts.RELEASE_ID,
+            consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES: {"infra_25.09.1": True},
+        }
+        response = self._send_request()
+
+        self._assert_pecan_and_response(
+            response,
+            http.client.BAD_REQUEST,
+            "Invalid metapackage_overrides: it must be a list of metapackage "
+            "releases.",
+        )
+        self.create_update_strategy.assert_not_called()
+
+    def test_post_software_fails_metapackage_overrides_and_rollback(self):
+        """Test post of software strategy fails with overrides and rollback"""
+
+        self.params = {
+            "type": consts.SW_UPDATE_TYPE_SOFTWARE,
+            "subcloud-apply-type": consts.SUBCLOUD_APPLY_TYPE_PARALLEL,
+            "max-parallel-subclouds": "10",
+            "stop-on-failure": "true",
+            consts.EXTRA_ARGS_ROLLBACK: True,
+            consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES: ["infra_25.09.1"],
+        }
+        response = self._send_request()
+
+        self._assert_pecan_and_response(
+            response, http.client.BAD_REQUEST, self.ROLLBACK_ERROR
+        )
+        self.create_update_strategy.assert_not_called()
+
+    def test_post_software_succeeds_pre_upgrade_deploy(self):
+        """Test post of software strategy succeeds with pre_upgrade_deploy"""
+
+        self.params = {
+            "type": consts.SW_UPDATE_TYPE_SOFTWARE,
+            "subcloud-apply-type": consts.SUBCLOUD_APPLY_TYPE_PARALLEL,
+            "max-parallel-subclouds": "10",
+            "stop-on-failure": "true",
+            consts.EXTRA_ARGS_RELEASE_ID: "starlingx-27.03.0",
+            consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY: True,
+        }
+        response = self._send_request()
+
+        self._assert_response(response)
+        self.create_update_strategy.assert_called_once()
+        self.mock_check_version_for_sw_deploy_strategy.assert_called_once_with(
+            "starlingx-27.03.0", pre_upgrade_deploy=True
+        )
+        self.mock_is_release_without_pre_upgrade_deploy.assert_called_once_with(
+            "starlingx-27.03.0"
+        )
+
+    def test_post_software_fails_pre_upgrade_deploy_not_major_release(self):
+        """Test post of software strategy fails with pre_upgrade_deploy of a
+
+        release that is not a major or patched major release.
+        """
+
+        self.mock_is_release_without_pre_upgrade_deploy.return_value = True
+        self.params = {
+            "type": consts.SW_UPDATE_TYPE_SOFTWARE,
+            "subcloud-apply-type": consts.SUBCLOUD_APPLY_TYPE_PARALLEL,
+            "max-parallel-subclouds": "10",
+            "stop-on-failure": "true",
+            consts.EXTRA_ARGS_RELEASE_ID: "starlingx-26.10.1",
+            consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY: True,
+        }
+        response = self._send_request()
+
+        self._assert_pecan_and_response(
+            response,
+            http.client.BAD_REQUEST,
+            f"The {consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY} option is only applicable "
+            "to a major or patched major release. Release ID: starlingx-26.10.1 "
+            "has no pre-upgrade-deploy metapackages.",
+        )
+        self.create_update_strategy.assert_not_called()
+
+    def _post_pre_upgrade_deploy_with(self, **extra):
+        self.params = {
+            "type": consts.SW_UPDATE_TYPE_SOFTWARE,
+            "subcloud-apply-type": consts.SUBCLOUD_APPLY_TYPE_PARALLEL,
+            "max-parallel-subclouds": "10",
+            "stop-on-failure": "true",
+            consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY: True,
+            **extra,
+        }
+        return self._send_request()
+
+    def test_post_software_fails_pre_upgrade_deploy_and_rollback(self):
+        """Test post of software strategy fails with pre_upgrade_deploy+rollback"""
+
+        response = self._post_pre_upgrade_deploy_with(
+            **{consts.EXTRA_ARGS_ROLLBACK: True}
+        )
+
+        self._assert_pecan_and_response(
+            response, http.client.BAD_REQUEST, self.ROLLBACK_ERROR
+        )
+        self.create_update_strategy.assert_not_called()
+
+    def test_post_software_fails_pre_upgrade_deploy_and_cleanup(self):
+        """Test post of software strategy fails with pre_upgrade_deploy+cleanup"""
+
+        response = self._post_pre_upgrade_deploy_with(
+            **{consts.EXTRA_ARGS_CLEANUP: True}
+        )
+
+        self._assert_pecan_and_response(
+            response, http.client.BAD_REQUEST, self.CLEANUP_ERROR
+        )
+        self.create_update_strategy.assert_not_called()
 
     def test_post_software_fails_snapshot_and_rollback(self):
         """Test post of software strategy fails with snapshot and rollback"""
@@ -736,8 +951,7 @@ class TestSwUpdateStrategyPostSoftware(BaseTestSwUpdateStrategyPost):
         """Test post of software strategy fails with cleanup and release_id"""
 
         self.base_post_software_fails_extra_args(
-            "Option cleanup cannot be used with any of the following options: "
-            "release_id, with_prestage or kube_upgrade.",
+            self.CLEANUP_ERROR,
             cleanup=True,
             release_id=fake_consts.RELEASE_ID,
         )
@@ -746,8 +960,7 @@ class TestSwUpdateStrategyPostSoftware(BaseTestSwUpdateStrategyPost):
         """Test post of software strategy fails with cleanup and kube_upgrade"""
 
         self.base_post_software_fails_extra_args(
-            "Option cleanup cannot be used with any of the following options: "
-            "release_id, with_prestage or kube_upgrade.",
+            self.CLEANUP_ERROR,
             cleanup=True,
             kube_upgrade="v1.29.1",
         )
@@ -756,8 +969,7 @@ class TestSwUpdateStrategyPostSoftware(BaseTestSwUpdateStrategyPost):
         """Test post of software strategy fails with cleanup and with_prestage"""
 
         self.base_post_software_fails_extra_args(
-            "Option cleanup cannot be used with any of the following options: "
-            "release_id, with_prestage or kube_upgrade.",
+            self.CLEANUP_ERROR,
             cleanup=True,
             with_prestage=True,
         )

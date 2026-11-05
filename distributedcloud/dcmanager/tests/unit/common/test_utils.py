@@ -374,6 +374,155 @@ class TestCommonUtils(DCManagerTestCase):
         self.assertEqual(utils.get_major_release("24.09"), "24.09")
         self.assertEqual(utils.get_major_release("24.09.1"), "24.09")
 
+    def test_get_major_release_of_metapackages(self):
+        """The major release is taken from the version at the end of the ID"""
+        self.assertEqual(utils.get_major_release("distcloud_26.10.1"), "26.10")
+        self.assertEqual(
+            utils.get_major_release("k8s-1.32.2-controlplane_26.10.0"), "26.10"
+        )
+        self.assertEqual(utils.get_major_release("infra-27.03.2"), "27.03")
+
+    def test_get_major_release_invalid(self):
+        self.assertIsNone(utils.get_major_release("starlingx"))
+        self.assertIsNone(utils.get_major_release(""))
+
+    def test_get_sw_deploy_metapackage_overrides(self):
+        """metapackage_overrides is returned as a list"""
+        payload = {
+            consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES: [
+                "infra_27.03.1",
+                "distcloud_27.03.1",
+            ]
+        }
+        self.assertEqual(
+            utils.get_sw_deploy_metapackage_overrides(payload),
+            ["infra_27.03.1", "distcloud_27.03.1"],
+        )
+
+    def test_get_sw_deploy_metapackage_overrides_empty(self):
+        """an empty payload returns an empty list"""
+        self.assertEqual(utils.get_sw_deploy_metapackage_overrides({}), [])
+
+    @mock.patch.object(utils, "_get_system_controller_software_list")
+    def test_get_systemcontroller_deployed_release_id(self, mock_sw_list):
+        """the highest deployed release is returned"""
+        mock_sw_list.return_value = [
+            {
+                "release_id": "starlingx-27.03.0",
+                "state": "deployed",
+                "sw_version": "27.03.0",
+            },
+            {
+                "release_id": "starlingx-27.03.10",
+                "state": "deployed",
+                "sw_version": "27.03.10",
+            },
+            {
+                "release_id": "starlingx-27.03.9",
+                "state": "deployed",
+                "sw_version": "27.03.9",
+            },
+            {
+                "release_id": "starlingx-27.03.11",
+                "state": "deployed-partial",
+                "sw_version": "27.03.11",
+            },
+        ]
+        self.assertEqual(
+            utils.get_systemcontroller_deployed_release_id(), "starlingx-27.03.10"
+        )
+
+    @mock.patch.object(utils, "_get_system_controller_software_list")
+    def test_get_systemcontroller_deployed_release_id_none(self, mock_sw_list):
+        """None is returned when no release is deployed"""
+        mock_sw_list.return_value = [
+            {
+                "release_id": "starlingx-27.03.0",
+                "state": "available",
+                "sw_version": "27.03.0",
+            },
+        ]
+        self.assertIsNone(utils.get_systemcontroller_deployed_release_id())
+
+    @staticmethod
+    def _release(release_id, state, metapackages=()):
+        return {
+            "release_id": release_id,
+            "state": state,
+            "sw_version": release_id.split("-")[-1],
+            "metapackages": {
+                metapackage: {"state": "available"} for metapackage in metapackages
+            },
+        }
+
+    @mock.patch.object(utils.tsc, "SW_VERSION", "27.03")
+    @mock.patch.object(utils, "_get_system_controller_software_list")
+    def test_get_invalid_metapackages_for_sw_deploy_strategy(self, mock_sw_list):
+        """metapackages of a release of a deployed major release are valid"""
+        mock_sw_list.return_value = [
+            self._release("starlingx-27.03.0", "deployed", ["infra_27.03.0"]),
+            self._release(
+                "starlingx-27.03.1",
+                "deployed-partial",
+                ["infra_27.03.1", "distcloud_27.03.1"],
+            ),
+        ]
+        self.assertEqual(
+            [],
+            utils.get_invalid_metapackages_for_sw_deploy_strategy(
+                ["infra_27.03.1", "distcloud_27.03.1"]
+            ),
+        )
+
+    @mock.patch.object(utils.tsc, "SW_VERSION", "27.03")
+    @mock.patch.object(utils, "_get_system_controller_software_list")
+    def test_get_invalid_metapackages_not_deployed(self, mock_sw_list):
+        """metapackages of a major release not deployed are not valid"""
+        mock_sw_list.return_value = [
+            self._release("starlingx-27.03.1", "deployed", ["infra_27.03.1"]),
+            self._release("starlingx-27.09.0", "available", ["infra_27.09.0"]),
+        ]
+        self.assertEqual(
+            ["infra_27.09.0"],
+            utils.get_invalid_metapackages_for_sw_deploy_strategy(
+                ["infra_27.03.1", "infra_27.09.0"]
+            ),
+        )
+
+    @mock.patch.object(utils.tsc, "SW_VERSION", "27.03")
+    @mock.patch.object(utils, "_get_system_controller_software_list")
+    def test_get_invalid_metapackages_not_in_system_controller(self, mock_sw_list):
+        """Test a metapackage not in the system controller is not valid
+
+        A metapackage that no release of the system controller has, e.g. a
+        typo, is not valid even if its major release is deployed.
+        """
+        mock_sw_list.return_value = [
+            self._release(
+                "starlingx-27.03.1",
+                "deployed",
+                ["infra_27.03.1", "distcloud_27.03.1"],
+            ),
+        ]
+        self.assertEqual(
+            ["infr_27.03.1", "distcloud_27.03.2"],
+            utils.get_invalid_metapackages_for_sw_deploy_strategy(
+                ["infr_27.03.1", "distcloud_27.03.1", "distcloud_27.03.2"]
+            ),
+        )
+
+    @mock.patch.object(utils.tsc, "SW_VERSION", "27.03")
+    @mock.patch.object(utils, "_get_system_controller_software_list")
+    def test_get_invalid_metapackages_invalid_name(self, mock_sw_list):
+        """a metapackage without a version is not valid"""
+        mock_sw_list.return_value = [
+            self._release("starlingx-27.03.0", "deployed", ["infra_27.03.0"]),
+        ]
+        self.assertEqual(
+            ["infra"],
+            utils.get_invalid_metapackages_for_sw_deploy_strategy(["infra"]),
+        )
+
     @mock.patch.object(utils.tsc, "SW_VERSION", "25.09")
     def test_get_formatted_release_list(self):
         """deployed releases matching with 25.09 (N release)"""
@@ -542,6 +691,143 @@ class TestGetDeployedMetapackages(DCManagerTestCase):
         ]
 
         self.assertEqual(set(), utils.get_deployed_metapackages(software_list))
+
+    def test_pre_upgrade_deploy_of_available_release_is_counted(self):
+        """The pre-upgrade-deploy of a major release not deployed is counted
+
+        The major release stays available while its pre-upgrade-deploy
+        metapackages are deployed, so they are collected with the prefix,
+        while its regular metapackages are ignored.
+        """
+        software_list = [
+            {
+                "release_id": "starlingx-26.09.0",
+                "state": "available",
+                "metapackages": {"infra_26.09.0": {"state": "available"}},
+                "pre_upgrade_deploy": {
+                    "etcd-3.5.26_26.09.0": {"state": "deployed"},
+                    "k8s-1.34.1-controlplane_26.09.0": {"state": "available"},
+                },
+            }
+        ]
+        self.assertEqual(
+            {f"{utils.PRE_UPGRADE_DEPLOY_METAPACKAGE_PREFIX}etcd-3.5.26_26.09.0"},
+            utils.get_deployed_metapackages(software_list),
+        )
+
+
+class TestPreUpgradeDeployChecks(DCManagerTestCase):
+    """Tests for the pre-upgrade-deploy release checks."""
+
+    def _major_release(self, pre_upgrade_deploy_state):
+        return {
+            "release_id": "starlingx-27.03.0",
+            "state": "available",
+            "sw_version": "27.03.0",
+            "pre_upgrade_deploy": {
+                "etcd-3.5.26_27.03.0": {"state": "deployed"},
+                "k8s-1.34.1-controlplane_27.03.0": {"state": pre_upgrade_deploy_state},
+            },
+        }
+
+    def test_is_pre_upgrade_deploy_deployed(self):
+        """All pre-upgrade-deploy metapackages deployed -> True."""
+        self.assertTrue(
+            utils.is_pre_upgrade_deploy_deployed(self._major_release("deployed"))
+        )
+
+    def test_is_pre_upgrade_deploy_deployed_partial(self):
+        """A pre-upgrade-deploy metapackage still available -> False."""
+        self.assertFalse(
+            utils.is_pre_upgrade_deploy_deployed(self._major_release("available"))
+        )
+
+    def test_is_pre_upgrade_deploy_deployed_without_metapackages(self):
+        """A release without pre-upgrade-deploy metapackages -> False."""
+        self.assertFalse(
+            utils.is_pre_upgrade_deploy_deployed({"pre_upgrade_deploy": {}})
+        )
+        self.assertFalse(utils.is_pre_upgrade_deploy_deployed({}))
+
+    @mock.patch.object(utils.tsc, "SW_VERSION", "26.10")
+    @mock.patch.object(utils, "_get_system_controller_software_list")
+    def test_check_version_for_sw_deploy_strategy_pre_upgrade_deploy(
+        self, mock_sw_list
+    ):
+        """An available major release with its pre-upgrade-deploy deployed
+
+        on the System Controller is valid for a pre-upgrade-deploy.
+        """
+        mock_sw_list.return_value = [self._major_release("deployed")]
+
+        self.assertTrue(
+            utils.check_version_for_sw_deploy_strategy(
+                "starlingx-27.03.0", pre_upgrade_deploy=True
+            )
+        )
+        # Without the option, an available major release is not valid
+        self.assertFalse(
+            utils.check_version_for_sw_deploy_strategy("starlingx-27.03.0")
+        )
+
+    @mock.patch.object(utils.tsc, "SW_VERSION", "26.10")
+    @mock.patch.object(utils, "_get_system_controller_software_list")
+    def test_check_version_for_sw_deploy_strategy_pre_upgrade_deploy_not_deployed(
+        self, mock_sw_list
+    ):
+        """The pre-upgrade-deploy not deployed on the System Controller fails."""
+        mock_sw_list.return_value = [self._major_release("available")]
+
+        self.assertFalse(
+            utils.check_version_for_sw_deploy_strategy(
+                "starlingx-27.03.0", pre_upgrade_deploy=True
+            )
+        )
+
+    @mock.patch.object(utils, "_get_system_controller_software_list")
+    def test_is_release_without_pre_upgrade_deploy(self, mock_sw_list):
+        """Only a release on the System Controller without the section is True."""
+        minor_release = {
+            "release_id": "starlingx-26.10.1",
+            "state": "deployed",
+            "sw_version": "26.10.1",
+        }
+        mock_sw_list.return_value = [self._major_release("deployed"), minor_release]
+
+        self.assertTrue(
+            utils.is_release_without_pre_upgrade_deploy("starlingx-26.10.1")
+        )
+        self.assertFalse(
+            utils.is_release_without_pre_upgrade_deploy("starlingx-27.03.0")
+        )
+        # A release not on the System Controller is reported as not found later
+        self.assertFalse(
+            utils.is_release_without_pre_upgrade_deploy("starlingx-27.09.0")
+        )
+
+    @mock.patch.object(utils.tsc, "SW_VERSION", "26.10")
+    @mock.patch.object(utils, "_get_system_controller_software_list")
+    def test_check_version_for_sw_deploy_strategy_invalid_release_id(
+        self, mock_sw_list
+    ):
+        """A release ID without a major release is not valid."""
+        mock_sw_list.return_value = [self._major_release("deployed")]
+
+        self.assertFalse(utils.check_version_for_sw_deploy_strategy("starlingx"))
+
+    @mock.patch.object(utils.tsc, "SW_VERSION", "26.10")
+    @mock.patch.object(utils, "_get_system_controller_software_list")
+    def test_check_version_for_sw_deploy_strategy_pre_upgrade_deploy_missing(
+        self, mock_sw_list
+    ):
+        """A release not present on the System Controller fails."""
+        mock_sw_list.return_value = [self._major_release("deployed")]
+
+        self.assertFalse(
+            utils.check_version_for_sw_deploy_strategy(
+                "starlingx-27.09.0", pre_upgrade_deploy=True
+            )
+        )
 
 
 class TestGetRegionName(DCManagerTestCase):

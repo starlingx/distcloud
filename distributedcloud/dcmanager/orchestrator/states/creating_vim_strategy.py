@@ -42,10 +42,15 @@ class CreatingVIMStrategyState(BaseState):
         )
 
         # Get release parameter data for sw-deploy strategy
+        release = None
         if self.strategy_name == vim.STRATEGY_NAME_SW_USM:
             extra_args = self.strategy.extra_args
             opts_dict[consts.EXTRA_ARGS_RELEASE_ID] = extra_args.get(
                 consts.EXTRA_ARGS_RELEASE_ID
+            )
+            release = self._get_vim_release(strategy_step, extra_args)
+            opts_dict[consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY] = extra_args.get(
+                consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY, False
             )
             rollback = extra_args.get(consts.EXTRA_ARGS_ROLLBACK)
             opts_dict[consts.EXTRA_ARGS_ROLLBACK] = rollback
@@ -68,12 +73,17 @@ class CreatingVIMStrategyState(BaseState):
 
         try:
             release_id = opts_dict.get(consts.EXTRA_ARGS_RELEASE_ID)
+            pre_upgrade_deploy = opts_dict.get(consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY)
             strategy_params = {
-                "release": release_id,
+                "release": release,
                 "snapshot": opts_dict.get(consts.EXTRA_ARGS_SNAPSHOT),
                 "rollback": opts_dict.get(consts.EXTRA_ARGS_ROLLBACK),
                 "delete": opts_dict.get(consts.EXTRA_ARGS_DELETE),
             }
+
+            # The API rejects pre_upgrade_deploy with rollback or cleanup
+            if pre_upgrade_deploy:
+                strategy_params[consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY] = True
 
             if kube_upgrade:
                 strategy_params[consts.EXTRA_ARGS_KUBE_UPGRADE] = kube_upgrade
@@ -124,6 +134,44 @@ class CreatingVIMStrategyState(BaseState):
                 strategy_name=self.strategy_name,
             )
         return subcloud_strategy
+
+    def _get_vim_release(self, strategy_step, extra_args):
+        """Return the release parameter of the VIM sw-deploy strategy.
+
+        The release is the release ID or, when metapackage overrides are given,
+        the list of metapackage releases. The VIM of subclouds below
+        FIRST_SW_VERSION_SUPPORTING_VIM_RELEASE_LIST only accepts the release
+        as a string, so the release ID is sent as is, while newer subclouds
+        receive the release as a list.
+
+        Returns:
+            The release as a string or a list, or None for a strategy without a
+            release, e.g. a rollback or a cleanup.
+        """
+        release_id = extra_args.get(consts.EXTRA_ARGS_RELEASE_ID)
+        overrides = utils.get_sw_deploy_metapackage_overrides(extra_args)
+
+        if (
+            strategy_step.subcloud.software_version
+            < consts.FIRST_SW_VERSION_SUPPORTING_VIM_RELEASE_LIST
+        ):
+            if overrides:
+                details = (
+                    "Metapackage overrides are not supported for subclouds "
+                    "running a release below "
+                    f"{consts.FIRST_SW_VERSION_SUPPORTING_VIM_RELEASE_LIST}."
+                )
+                self.handle_exception(
+                    strategy_step,
+                    details,
+                    exceptions.CreateVIMStrategyFailedException,
+                    strategy_name=self.strategy_name,
+                )
+            return release_id
+
+        if overrides:
+            return overrides
+        return [release_id] if release_id else None
 
     def _delete_existing_strategy(self, vim_client, strategy_step):
         self.info_log(strategy_step, "Deleting existing VIM strategy")

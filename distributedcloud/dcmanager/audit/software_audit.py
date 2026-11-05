@@ -28,10 +28,10 @@ class SoftwareAuditData(object):
         data = {
             "deployed_release_ids": self.deployed_release_ids,
         }
-        # Only include the metapackages when there are any, so the payload
-        # sent to the subcloud keeps its original shape when there is nothing
-        # to report. This avoids breaking N-1 subclouds whose dcagent does not
-        # yet understand this field.
+        # Only include the metapackages when there are any. Note that the
+        # audit data sent to the subcloud dcagent is serialized from the object
+        # attributes, and the metapackages are sent in the audit extra_args,
+        # so subclouds before 27.03 never receive this field.
         if self.deployed_metapackages:
             data["deployed_metapackages"] = self.deployed_metapackages
         return data

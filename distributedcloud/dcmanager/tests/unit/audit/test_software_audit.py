@@ -41,7 +41,14 @@ class TestSoftwareAudit(DCManagerTestCase):
 
         self.subcloud = create_fake_subcloud(self.ctx)
 
-    def _create_fake_release(self, release_id, state, sw_version, metapackages=None):
+    def _create_fake_release(
+        self,
+        release_id,
+        state,
+        sw_version,
+        metapackages=None,
+        pre_upgrade_deploy=None,
+    ):
         release = {
             "release_id": release_id,
             "state": state,
@@ -49,6 +56,8 @@ class TestSoftwareAudit(DCManagerTestCase):
         }
         if metapackages is not None:
             release["metapackages"] = metapackages
+        if pre_upgrade_deploy is not None:
+            release["pre_upgrade_deploy"] = pre_upgrade_deploy
         return release
 
     def _setup_fake_releases(self):
@@ -330,5 +339,85 @@ class TestSoftwareAudit(DCManagerTestCase):
             self.fake_in_sync_releases
             + [self._create_fake_release("starlingx-8.0.2", "removing", "8.0.2")]
         )
+
+        self._test_software_audit(dccommon_consts.SYNC_STATUS_OUT_OF_SYNC, "9.0")
+
+    def _set_pre_upgrade_deploy_releases(self, central_pud, subcloud_pud):
+        """Set RegionOne and subcloud releases with a pre-upgrade-deploy.
+
+        Both systems run 9.0.1 and have the 10.0.0 major release available,
+        with the given pre-upgrade-deploy metapackage states.
+        """
+        self.mock_regionone_softwareclient().list.return_value = [
+            self._create_fake_release("starlingx-9.0.0", "deployed", "9.0.0"),
+            self._create_fake_release("starlingx-9.0.1", "deployed", "9.0.1"),
+            self._create_fake_release(
+                "starlingx-10.0.0",
+                "available",
+                "10.0.0",
+                pre_upgrade_deploy=central_pud,
+            ),
+        ]
+        self.mock_subcloud_softwareclient.list.return_value = [
+            self._create_fake_release("starlingx-9.0.0", "deployed", "9.0.0"),
+            self._create_fake_release("starlingx-9.0.1", "deployed", "9.0.1"),
+            self._create_fake_release(
+                "starlingx-10.0.0",
+                "available",
+                "10.0.0",
+                pre_upgrade_deploy=subcloud_pud,
+            ),
+        ]
+
+    def test_software_audit_pre_upgrade_deploy_not_deployed_in_subcloud(self):
+        """Pre-upgrade-deploy deployed on RegionOne only -> out-of-sync."""
+        self._set_pre_upgrade_deploy_releases(
+            central_pud={
+                "etcd-3.5.26_10.0.0": {"state": "deployed"},
+                "k8s-1.34.1-controlplane_10.0.0": {"state": "deployed"},
+            },
+            subcloud_pud={
+                "etcd-3.5.26_10.0.0": {"state": "available"},
+                "k8s-1.34.1-controlplane_10.0.0": {"state": "available"},
+            },
+        )
+
+        self._test_software_audit(dccommon_consts.SYNC_STATUS_OUT_OF_SYNC, "9.0")
+
+    def test_software_audit_pre_upgrade_deploy_in_sync(self):
+        """Pre-upgrade-deploy deployed on RegionOne and subcloud -> in-sync."""
+        pud = {
+            "etcd-3.5.26_10.0.0": {"state": "deployed"},
+            "k8s-1.34.1-controlplane_10.0.0": {"state": "deployed"},
+        }
+        self._set_pre_upgrade_deploy_releases(central_pud=pud, subcloud_pud=pud)
+
+        self._test_software_audit(dccommon_consts.SYNC_STATUS_IN_SYNC, "9.0")
+
+    def test_software_audit_pre_upgrade_deploy_does_not_match_regular(self):
+        """A regular metapackage does not match a pre-upgrade-deploy one.
+
+        They share the same ID, so the subcloud having the regular
+        metapackage deployed must not hide a missing pre-upgrade-deploy.
+        """
+        self.mock_regionone_softwareclient().list.return_value = [
+            self._create_fake_release("starlingx-9.0.0", "deployed", "9.0.0"),
+            self._create_fake_release(
+                "starlingx-10.0.0",
+                "available",
+                "10.0.0",
+                pre_upgrade_deploy={"etcd-3.5.26_10.0.0": {"state": "deployed"}},
+            ),
+        ]
+        self.mock_subcloud_softwareclient.list.return_value = [
+            self._create_fake_release("starlingx-9.0.0", "deployed", "9.0.0"),
+            self._create_fake_release(
+                "starlingx-10.0.0",
+                "available",
+                "10.0.0",
+                metapackages={"etcd-3.5.26_10.0.0": {"state": "deployed"}},
+                pre_upgrade_deploy={"etcd-3.5.26_10.0.0": {"state": "available"}},
+            ),
+        ]
 
         self._test_software_audit(dccommon_consts.SYNC_STATUS_OUT_OF_SYNC, "9.0")

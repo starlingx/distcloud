@@ -600,10 +600,26 @@ paths:
                   type: string
                   description: |
                     Release ID for software deployment operations.
-                    Required when type is 'sw-deploy'
-                    (unless rollback or cleanup
-                    is true).
+                    Only applicable for sw-deploy strategy type.
+                    If not specified (and rollback or cleanup is
+                    not true), the product release deployed on the
+                    SystemController is used.
                     Example: "starlingx-11"
+                metapackage_overrides:
+                  type: array
+                  items:
+                    type: string
+                  description: |
+                    Metapackage releases overriding the
+                    metapackages of the release ID. Only
+                    applicable for sw-deploy strategy type.
+                    Example: ["infra_27.03.1", "distcloud_27.03.1"]
+                pre_upgrade_deploy:
+                  type: boolean
+                  description: |
+                    Deploy the metapackages in the pre-upgrade-deploy
+                    section of the release ID. Only applicable to
+                    major releases for sw-deploy strategy type.
                 rollback:
                   type: boolean
                   description: |
@@ -863,6 +879,8 @@ paths:
                 extra-args:
                   cleanup: false
                   release_id: starlingx-11
+                  metapackage_overrides: []
+                  pre_upgrade_deploy: false
                   rollback: false
                   snapshot: false
                   sysadmin_password: null

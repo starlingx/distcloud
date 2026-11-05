@@ -180,7 +180,11 @@ class PrestageImagesState(BaseState):
 
         if self.strategy.update_type == consts.SW_UPDATE_TYPE_SOFTWARE:
             # We should skip the install_license state if it's a minor release.
-            if strategy_step.subcloud.software_version == utils.get_major_release(
+            # A pre-upgrade-deploy is applied on the current release, so it is
+            # not a major upgrade either.
+            if extra_args.get(
+                consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY
+            ) or strategy_step.subcloud.software_version == utils.get_major_release(
                 extra_args.get(consts.EXTRA_ARGS_RELEASE_ID)
             ):
                 self.override_next_state(consts.STRATEGY_STATE_SW_CREATE_VIM_STRATEGY)

@@ -39,6 +39,12 @@ class SoftwareDeployStrategyValidator(StrategyValidationBase):
             consts.EXTRA_ARGS_CLEANUP: payload.get(consts.EXTRA_ARGS_CLEANUP, False),
             consts.EXTRA_ARGS_KUBE_UPGRADE: payload.get(consts.EXTRA_ARGS_KUBE_UPGRADE),
             consts.EXTRA_ARGS_RELEASE_ID: payload.get(consts.EXTRA_ARGS_RELEASE_ID),
+            consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES: (
+                utils.get_sw_deploy_metapackage_overrides(payload)
+            ),
+            consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY: payload.get(
+                consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY, False
+            ),
             consts.EXTRA_ARGS_ROLLBACK: payload.get(consts.EXTRA_ARGS_ROLLBACK, False),
             consts.EXTRA_ARGS_SNAPSHOT: payload.get(consts.EXTRA_ARGS_SNAPSHOT, False),
             consts.EXTRA_ARGS_SYSADMIN_PASSWORD: payload.get(

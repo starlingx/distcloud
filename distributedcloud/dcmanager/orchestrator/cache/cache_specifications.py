@@ -55,7 +55,8 @@ REGION_ONE_LICENSE_CACHE_SPECIFICATION = CacheSpecification(
 
 REGION_ONE_RELEASE_USM_CACHE_SPECIFICATION = CacheSpecification(
     lambda: clients.get_software_client().list(),
-    # Filter results by release_id and/or state, if any is given
+    # Filter results by release_id and/or state, if any is given. The state can
+    # be a single state or a list of states.
     lambda patches, **filter_params: [
         patch
         for patch in patches
@@ -65,7 +66,11 @@ REGION_ONE_RELEASE_USM_CACHE_SPECIFICATION = CacheSpecification(
         )
         and (
             filter_params.get("state") is None
-            or patch.get("state") == filter_params.get("state")
+            or (
+                patch.get("state") in filter_params.get("state")
+                if isinstance(filter_params.get("state"), (list, tuple, set))
+                else patch.get("state") == filter_params.get("state")
+            )
         )
     ],
     {"release_id", "state"},

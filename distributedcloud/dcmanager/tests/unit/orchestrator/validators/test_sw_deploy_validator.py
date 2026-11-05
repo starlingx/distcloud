@@ -60,6 +60,55 @@ class TestSoftwareDeployValidator(
         self.assertEqual(extra_args[consts.EXTRA_ARGS_KUBE_UPGRADE], "v1.29.1")
         self.assertEqual(extra_args[consts.EXTRA_ARGS_RELEASE_ID], "stx-10.0.0")
 
+    def test_build_extra_args_includes_metapackage_overrides(self):
+        """Test build_extra_args includes metapackage_overrides when provided"""
+
+        payload = {
+            consts.EXTRA_ARGS_RELEASE_ID: "stx-10.0.0",
+            consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES: [
+                "infra_10.0.1",
+                "distcloud_10.0.1",
+            ],
+        }
+
+        extra_args = self.validator.build_extra_args(payload)
+
+        self.assertEqual(extra_args[consts.EXTRA_ARGS_RELEASE_ID], "stx-10.0.0")
+        self.assertEqual(
+            extra_args[consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES],
+            ["infra_10.0.1", "distcloud_10.0.1"],
+        )
+
+    def test_build_extra_args_defaults_metapackage_overrides_to_empty(self):
+        """Test build_extra_args defaults metapackage_overrides to an empty list"""
+
+        payload = {consts.EXTRA_ARGS_RELEASE_ID: "stx-10.0.0"}
+
+        extra_args = self.validator.build_extra_args(payload)
+
+        self.assertEqual(extra_args[consts.EXTRA_ARGS_METAPACKAGE_OVERRIDES], [])
+
+    def test_build_extra_args_includes_pre_upgrade_deploy(self):
+        """Test build_extra_args includes pre_upgrade_deploy when provided"""
+
+        payload = {
+            consts.EXTRA_ARGS_RELEASE_ID: "stx-10.0.0",
+            consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY: True,
+        }
+
+        extra_args = self.validator.build_extra_args(payload)
+
+        self.assertTrue(extra_args[consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY])
+
+    def test_build_extra_args_defaults_pre_upgrade_deploy_to_false(self):
+        """Test build_extra_args defaults pre_upgrade_deploy to False"""
+
+        payload = {consts.EXTRA_ARGS_RELEASE_ID: "stx-10.0.0"}
+
+        extra_args = self.validator.build_extra_args(payload)
+
+        self.assertFalse(extra_args[consts.EXTRA_ARGS_PRE_UPGRADE_DEPLOY])
+
     def test_build_extra_args_includes_cleanup(self):
         """Test build_extra_args includes cleanup when provided"""
 
