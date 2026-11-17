@@ -1,13 +1,47 @@
 [Unit]
 Description=DC Manager Service
-After=syslog.target network.target mysqld.service openstack-keystone.service
+# No After=. Postgres, rabbit, dnsmasq, sysinv and the management IP are run
+# by SM scripts (ocf/lsb), not systemd units, and SM orders them. If one
+# becomes a systemd unit (plugin_type sysd-service), add After= for it here.
+# To check which of them are units (as root):
+#
+#   sqlite3 -readonly /var/run/sm/sm.db \
+#     "select service_name,plugin_type from SERVICE_ACTIONS
+#      where action='enable'" | grep -E '^(postgres|rabbit|dnsmasq|sysinv|management)'
 
 [Service]
 Type=simple
-# TODO(Bart): What user?
 User=root
 ExecStart=/usr/bin/dcmanager-manager --config-file /etc/dcmanager/dcmanager.conf
-Restart=on-failure
+# SM owns restart and recovery.
+Restart=no
+# Same stop wait as the OCF script (SIGTERM, 15s, then SIGKILL), and below
+# SM's 20s disable timeout for this service (create_sm_db.sql).
+TimeoutStopSec=15
+# The service logs to syslog. oslo.log also writes each line to stdout,
+# which would duplicate it in daemon.log, so discard stdout as the OCF
+# script did. Keep stderr: tracebacks there are not logged elsewhere.
+StandardOutput=null
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
+
+# Running without SM (active controller only; never start it on the standby)
+# 1. sm-unmanage service dcmanager-manager
+#    (SM stops acting on it; it does not stop the service)
+# 2. systemctl edit dcmanager-manager, and add:
+#      [Unit]
+#      ConditionPathIsMountPoint=/var/lib/postgresql  (start does nothing on the standby)
+#      [Service]
+#      Restart=on-failure                             (SM no longer restarts it)
+#      RestartSec=5
+# 3. systemctl restart dcmanager-manager
+# Swact:  "systemctl stop dcmanager-manager" before it. After it, once
+#         "sm-query service-group controller-services" shows active, run
+#         "systemctl start dcmanager-manager" on the new active controller
+#         (SM will not).
+# Reboot: SM manages it again (the unmanage is lost, the drop-in stays).
+#         Repeat steps 1 and 3.
+# Undo:   sm-manage service dcmanager-manager, delete the drop-in, then
+#         systemctl daemon-reload && systemctl restart dcmanager-manager.
