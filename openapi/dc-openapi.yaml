@@ -327,6 +327,30 @@ paths:
                   for_sw_deploy:
                     type: boolean
                     description: Prestage for software deployment
+                  for_sw_deploy_mp:
+                    type: boolean
+                    description: |
+                      Prestage a subcloud for a metapackage deployment of
+                      the specified release_id. Requires release_id and
+                      exactly one of metapackage_overrides or
+                      pre_upgrade_deploy. Cannot be combined with
+                      for_install or for_sw_deploy.
+                  release_id:
+                    type: string
+                    description: |
+                      Product release id for for_sw_deploy_mp,
+                      e.g. starlingx-26.10.1
+                  metapackage_overrides:
+                    type: string
+                    description: |
+                      Metapackage releases to deploy on the subcloud,
+                      comma-separated, e.g. base_26.10.2,swmgmt_26.10.2.
+                      Only valid with for_sw_deploy_mp.
+                  pre_upgrade_deploy:
+                    type: boolean
+                    description: |
+                      Prestage the pre-upgrade-deploy metapackages of
+                      release_id. Only valid with for_sw_deploy_mp.
                 example:
                   sysadmin_password: cGFzc3dvcmQK
                   release: '25.09'

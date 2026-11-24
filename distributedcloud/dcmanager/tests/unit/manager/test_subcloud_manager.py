@@ -4490,6 +4490,88 @@ class TestSubcloudPrestage(BaseTestSubcloudManager):
             FAKE_PRESTAGE_RELEASE, mock_run_ansible.call_args_list[1].args[1][5]
         )
 
+    def _for_sw_deploy_mp_payload(self):
+        # The payload after normalize_prestage_mp_payload() in the API
+        values = copy.copy(FAKE_PRESTAGE_PAYLOAD)
+        values.update(
+            {
+                consts.PRESTAGE_FOR_SW_DEPLOY_MP: "true",
+                consts.PRESTAGE_RELEASE_ID: f"starlingx-{FAKE_PRESTAGE_RELEASE}.1",
+                consts.PRESTAGE_METAPACKAGE_OVERRIDES: [
+                    f"base_{FAKE_PRESTAGE_RELEASE}.2"
+                ],
+                consts.PRESTAGE_PRE_UPGRADE_DEPLOY: False,
+            }
+        )
+        return values
+
+    @mock.patch.object(cutils, "get_filename_by_prefix")
+    @mock.patch.object(prestage, "_run_ansible")
+    def test_prestage_for_sw_deploy_mp_pass_with_img_list(
+        self, mock_run_ansible, mock_get_filename_by_prefix
+    ):
+        values = self._for_sw_deploy_mp_payload()
+        self.subcloud.update(
+            {
+                "deploy_status": consts.DEPLOY_STATE_NONE,
+                "software_version": FAKE_SUBCLOUD_SW_VERSION,
+            }
+        )
+
+        mock_run_ansible.return_value = None
+        mock_get_filename_by_prefix.return_value = "prestage_images_list.txt"
+        self.mock_os_path_isdir.return_value = True
+        prestage._prestage_standalone_thread(self.ctx, self.subcloud, payload=values)
+
+        # Verify that subcloud has the correct deploy status
+        updated_subcloud = db_api.subcloud_get_by_name(self.ctx, self.subcloud.name)
+        self.assertEqual(
+            consts.PRESTAGE_STATE_COMPLETE, updated_subcloud.prestage_status
+        )
+
+        # Verify both of prestage package and image ansible playbooks were called
+        self.assertEqual(mock_run_ansible.call_count, 2)
+        # Verify the "image_list_file" and the prestage reason were passed to
+        # the prestage image playbook
+        images_extra_vars = mock_run_ansible.call_args_list[1].args[1][5]
+        self.assertIn("image_list_file", images_extra_vars)
+        self.assertIn(
+            f"prestage_reason={consts.PRESTAGE_FOR_SW_DEPLOY_MP}", images_extra_vars
+        )
+
+    @mock.patch.object(cutils, "get_filename_by_prefix")
+    @mock.patch.object(prestage, "_run_ansible")
+    def test_prestage_for_sw_deploy_mp_pass_without_img_list(
+        self, mock_run_ansible, mock_get_filename_by_prefix
+    ):
+        values = self._for_sw_deploy_mp_payload()
+        # The subcloud runs the release: the images prestage is skipped for
+        # for_sw_deploy_mp even where a for_install prestage would run it
+        self.subcloud.update(
+            {
+                "deploy_status": consts.DEPLOY_STATE_NONE,
+                "software_version": FAKE_PRESTAGE_RELEASE,
+            }
+        )
+
+        mock_run_ansible.return_value = None
+        mock_get_filename_by_prefix.return_value = None
+        self.mock_os_path_isdir.return_value = True
+        prestage._prestage_standalone_thread(self.ctx, self.subcloud, payload=values)
+
+        # Verify that subcloud has the correct deploy status
+        updated_subcloud = db_api.subcloud_get_by_name(self.ctx, self.subcloud.name)
+        self.assertEqual(
+            consts.PRESTAGE_STATE_COMPLETE, updated_subcloud.prestage_status
+        )
+
+        # Verify that only prestage package playbook is called
+        self.assertEqual(mock_run_ansible.call_count, 1)
+        self.assertIn(
+            consts.PRESTAGE_FOR_SW_DEPLOY_MP,
+            mock_run_ansible.call_args_list[0].args[1][5],
+        )
+
     @mock.patch.object(prestage, "prestage_images")
     @mock.patch.object(prestage, "prestage_packages")
     @mock.patch.object(prestage, "_run_ansible")

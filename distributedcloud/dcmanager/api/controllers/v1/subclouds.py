@@ -126,6 +126,10 @@ class SubcloudsController(object):
             consts.PRESTAGE_REQUEST_RELEASE,
             consts.PRESTAGE_FOR_INSTALL,
             consts.PRESTAGE_FOR_SW_DEPLOY,
+            consts.PRESTAGE_FOR_SW_DEPLOY_MP,
+            consts.PRESTAGE_RELEASE_ID,
+            consts.PRESTAGE_METAPACKAGE_OVERRIDES,
+            consts.PRESTAGE_PRE_UPGRADE_DEPLOY,
         ]
         payload = {"force": False}
         try:
@@ -159,6 +163,8 @@ class SubcloudsController(object):
                 elif field in (
                     consts.PRESTAGE_FOR_INSTALL,
                     consts.PRESTAGE_FOR_SW_DEPLOY,
+                    consts.PRESTAGE_FOR_SW_DEPLOY_MP,
+                    consts.PRESTAGE_PRE_UPGRADE_DEPLOY,
                 ):
                     if val.lower() in ("true", "false", "t", "f"):
                         payload[field] = val.lower() in ("true", "t")
@@ -166,8 +172,16 @@ class SubcloudsController(object):
                         errmsg = f"Invalid value for {field} option: {val}"
                         pecan.abort(400, _(errmsg))
 
-                elif field == consts.PRESTAGE_REQUEST_RELEASE:
-                    payload[consts.PRESTAGE_REQUEST_RELEASE] = val
+                elif field in (
+                    consts.PRESTAGE_REQUEST_RELEASE,
+                    consts.PRESTAGE_RELEASE_ID,
+                    consts.PRESTAGE_METAPACKAGE_OVERRIDES,
+                ):
+                    payload[field] = val
+
+        error = utils.normalize_prestage_mp_payload(payload)
+        if error:
+            pecan.abort(400, _(error))
         return payload
 
     @staticmethod
@@ -949,6 +963,30 @@ class SubcloudsController(object):
                       for_sw_deploy:
                         type: boolean
                         description: Prestage for software deployment
+                      for_sw_deploy_mp:
+                        type: boolean
+                        description: |
+                          Prestage a subcloud for a metapackage deployment of
+                          the specified release_id. Requires release_id and
+                          exactly one of metapackage_overrides or
+                          pre_upgrade_deploy. Cannot be combined with
+                          for_install or for_sw_deploy.
+                      release_id:
+                        type: string
+                        description: |
+                          Product release id for for_sw_deploy_mp,
+                          e.g. starlingx-26.10.1
+                      metapackage_overrides:
+                        type: string
+                        description: |
+                          Metapackage releases to deploy on the subcloud,
+                          comma-separated, e.g. base_26.10.2,swmgmt_26.10.2.
+                          Only valid with for_sw_deploy_mp.
+                      pre_upgrade_deploy:
+                        type: boolean
+                        description: |
+                          Prestage the pre-upgrade-deploy metapackages of
+                          release_id. Only valid with for_sw_deploy_mp.
                     example:
                       # prestage
                       sysadmin_password: cGFzc3dvcmQK

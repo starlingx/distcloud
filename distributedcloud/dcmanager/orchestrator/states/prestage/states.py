@@ -1,5 +1,5 @@
 #
-# Copyright (c) 2022-2025 Wind River Systems, Inc.
+# Copyright (c) 2022-2026 Wind River Systems, Inc.
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -16,6 +16,20 @@ from dcmanager.orchestrator.cache.cache_specifications import (
 )
 
 LOG = logging.getLogger(__name__)
+
+_PRESTAGE_MP_ARGS = (
+    consts.PRESTAGE_FOR_SW_DEPLOY_MP,
+    consts.PRESTAGE_RELEASE_ID,
+    consts.PRESTAGE_METAPACKAGE_OVERRIDES,
+    consts.PRESTAGE_PRE_UPGRADE_DEPLOY,
+)
+
+
+def _prestage_mp_args(extra_args):
+    """The for_sw_deploy_mp params of the strategy, if it was created with them"""
+    if not extra_args.get(consts.PRESTAGE_FOR_SW_DEPLOY_MP):
+        return {}
+    return {key: extra_args.get(key) for key in _PRESTAGE_MP_ARGS}
 
 
 class PrestagePreCheckState(BaseState):
@@ -46,8 +60,7 @@ class PrestagePreCheckState(BaseState):
             payload.update({consts.PRESTAGE_REQUEST_RELEASE: prestage_software_version})
         # Taking the for_sw_deploy parameter if it was specified when the
         # strategy was created
-        for_sw_deploy = extra_args.get(consts.PRESTAGE_FOR_SW_DEPLOY)
-        if for_sw_deploy:
+        if extra_args.get(consts.PRESTAGE_FOR_SW_DEPLOY):
             payload.update(
                 {
                     consts.PRESTAGE_FOR_SW_DEPLOY: extra_args.get(
@@ -55,6 +68,11 @@ class PrestagePreCheckState(BaseState):
                     )
                 }
             )
+        payload.update(_prestage_mp_args(extra_args))
+        # True for for_sw_deploy and for_sw_deploy_mp
+        prestage_with_componentization = utils.is_prestage_with_componentization(
+            extra_args
+        )
 
         try:
             system_controller_sw_list = self._read_from_cache(
@@ -65,13 +83,13 @@ class PrestagePreCheckState(BaseState):
             )
             oam_floating_ip_dict[strategy_step.subcloud.name] = oam_floating_ip
 
-            # Get and save formatted system controller sw list for provided prestage
-            # software version if for_sw_deploy is set.
-            if for_sw_deploy:
+            # Get and save the release records of the system controller if
+            # for_sw_deploy or for_sw_deploy_mp is set. The records are sent to
+            # every prestage playbook, so none of them has to list the releases
+            # again.
+            if prestage_with_componentization:
                 self.strategy.system_controller_sw_list = (
-                    utils.get_formatted_release_list(
-                        system_controller_sw_list, prestage_software_version
-                    )
+                    utils.get_release_state_records(system_controller_sw_list)
                 )
 
         except exceptions.PrestagePreCheckFailedException as ex:
@@ -123,6 +141,7 @@ class PrestagePackagesState(BaseState):
             )
 
         prestage_reason = utils.get_prestage_reason(extra_args)
+        payload.update(_prestage_mp_args(extra_args))
 
         # Add system controller sw list to payload if software data is present
         if system_controller_sw_list and len(system_controller_sw_list) > 0:

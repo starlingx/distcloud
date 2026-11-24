@@ -470,7 +470,9 @@ class OrchestratorManager(manager.Manager):
 
         # Has the user specified for_sw_deploy flag for prestage strategy?
         if strategy_type == consts.SW_UPDATE_TYPE_PRESTAGE:
-            for_sw_deploy = payload.get(consts.PRESTAGE_FOR_SW_DEPLOY) in ["true"]
+            for_sw_deploy = payload.get(consts.PRESTAGE_FOR_SW_DEPLOY) == "true"
+            # for_sw_deploy_mp params were normalized by the API
+            for_sw_deploy_mp = payload.get(consts.PRESTAGE_FOR_SW_DEPLOY_MP) == "true"
 
         if cloud_name:
             try:
@@ -559,6 +561,21 @@ class OrchestratorManager(manager.Manager):
                 ),
                 consts.PRESTAGE_FOR_SW_DEPLOY: for_sw_deploy,
             }
+            if for_sw_deploy_mp:
+                extra_args.update(
+                    {
+                        consts.PRESTAGE_FOR_SW_DEPLOY_MP: True,
+                        consts.PRESTAGE_RELEASE_ID: payload.get(
+                            consts.PRESTAGE_RELEASE_ID
+                        ),
+                        consts.PRESTAGE_METAPACKAGE_OVERRIDES: payload.get(
+                            consts.PRESTAGE_METAPACKAGE_OVERRIDES
+                        ),
+                        consts.PRESTAGE_PRE_UPGRADE_DEPLOY: payload.get(
+                            consts.PRESTAGE_PRE_UPGRADE_DEPLOY
+                        ),
+                    }
+                )
 
             filtered_valid_subclouds = []
             for subcloud, sync_status in valid_subclouds:

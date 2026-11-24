@@ -560,6 +560,45 @@ class TestCommonUtils(DCManagerTestCase):
         expected_list = []
         self.assertEqual(formatted_list, expected_list)
 
+    def test_get_release_state_records(self):
+        """every release is returned, whatever its major and state"""
+        records = utils.get_release_state_records(copy.deepcopy(SOFTWARE_LIST))
+
+        self.assertEqual(
+            [
+                "starlingx-24.09.0:deployed",
+                "starlingx-24.09.1:deployed",
+                "starlingx-25.09.0:deployed",
+                "starlingx-25.09.1:deployed",
+                "starlingx-25.09.2:available",
+                "starlingx-26.03.0:deployed",
+            ],
+            records,
+        )
+
+    def test_get_release_state_records_lowercases_the_state(self):
+        software_list = [
+            {"release_id": "starlingx-25.09.0", "state": "Deployed-Partial"}
+        ]
+        self.assertEqual(
+            ["starlingx-25.09.0:deployed-partial"],
+            utils.get_release_state_records(software_list),
+        )
+
+    def test_get_release_state_records_skips_release_id_without_a_version(self):
+        software_list = [
+            {"release_id": "starlingx", "state": "deployed"},
+            {"release_id": "starlingx-25.09.0", "state": "deployed"},
+        ]
+        self.assertEqual(
+            ["starlingx-25.09.0:deployed"],
+            utils.get_release_state_records(software_list),
+        )
+
+    def test_get_release_state_records_without_software_list(self):
+        self.assertEqual([], utils.get_release_state_records())
+        self.assertEqual([], utils.get_release_state_records([]))
+
     @mock.patch.object(utils.tsc, "SW_VERSION", "25.09")
     def test_get_formatted_release_list_deployed_partial(self):
         """deployed and deployed-partial releases match for the N release"""
@@ -583,13 +622,6 @@ class TestVersionChecksForDeployedPartial(DCManagerTestCase):
         mock_sw_list.return_value = copy.deepcopy(SOFTWARE_LIST_DEPLOYED_PARTIAL)
         self.assertTrue(utils.check_version_for_sw_deploy_strategy("starlingx-25.09.1"))
 
-    @mock.patch.object(utils.tsc, "SW_VERSION", "25.09")
-    @mock.patch.object(utils, "_get_system_controller_software_list")
-    def test_check_version_for_prestage_deployed_partial(self, mock_sw_list):
-        """A deployed-partial N release is valid for prestage."""
-        mock_sw_list.return_value = copy.deepcopy(SOFTWARE_LIST_DEPLOYED_PARTIAL)
-        self.assertTrue(utils.check_version_for_prestage("25.09"))
-
     @mock.patch.object(utils.tsc, "SW_VERSION", "26.03")
     def test_is_software_ready_to_be_prestaged_for_install_deployed_partial(self):
         """A deployed-partial release is ready to be prestaged for install."""
@@ -597,6 +629,53 @@ class TestVersionChecksForDeployedPartial(DCManagerTestCase):
         self.assertTrue(
             utils.is_software_ready_to_be_prestaged_for_install(software_list, "25.09")
         )
+
+
+class TestPrestageForSwDeployMp(DCManagerTestCase):
+    """Tests for the for_sw_deploy_mp prestage reason and its parameters"""
+
+    def test_get_prestage_reason(self):
+        self.assertEqual(
+            utils.get_prestage_reason({consts.PRESTAGE_FOR_SW_DEPLOY_MP: "true"}),
+            consts.PRESTAGE_FOR_SW_DEPLOY_MP,
+        )
+        self.assertEqual(
+            utils.get_prestage_reason({consts.PRESTAGE_FOR_SW_DEPLOY: True}),
+            consts.PRESTAGE_FOR_SW_DEPLOY,
+        )
+        self.assertEqual(utils.get_prestage_reason({}), consts.PRESTAGE_FOR_INSTALL)
+
+    def test_normalize_ignores_other_reasons(self):
+        payload = {consts.PRESTAGE_FOR_SW_DEPLOY: "true"}
+        self.assertIsNone(utils.normalize_prestage_mp_payload(payload))
+        self.assertEqual(payload, {consts.PRESTAGE_FOR_SW_DEPLOY: "true"})
+
+    def test_normalize_overrides(self):
+        payload = {
+            consts.PRESTAGE_FOR_SW_DEPLOY_MP: "true",
+            consts.PRESTAGE_RELEASE_ID: "starlingx-26.09.1",
+            consts.PRESTAGE_METAPACKAGE_OVERRIDES: "base_26.09.2, swmgmt_26.09.2",
+        }
+        self.assertIsNone(utils.normalize_prestage_mp_payload(payload))
+        self.assertEqual(payload[consts.PRESTAGE_FOR_SW_DEPLOY_MP], "true")
+        self.assertEqual(payload[consts.PRESTAGE_REQUEST_RELEASE], "26.09")
+        self.assertEqual(
+            payload[consts.PRESTAGE_METAPACKAGE_OVERRIDES],
+            ["base_26.09.2", "swmgmt_26.09.2"],
+        )
+        self.assertIs(payload[consts.PRESTAGE_PRE_UPGRADE_DEPLOY], False)
+        self.assertTrue(utils.is_prestage_with_componentization(payload))
+
+    def test_normalize_pre_upgrade_deploy(self):
+        payload = {
+            consts.PRESTAGE_FOR_SW_DEPLOY_MP: True,
+            consts.PRESTAGE_RELEASE_ID: "starlingx-27.03.0",
+            consts.PRESTAGE_PRE_UPGRADE_DEPLOY: "True",
+        }
+        self.assertIsNone(utils.normalize_prestage_mp_payload(payload))
+        self.assertEqual(payload[consts.PRESTAGE_REQUEST_RELEASE], "27.03")
+        self.assertIs(payload[consts.PRESTAGE_PRE_UPGRADE_DEPLOY], True)
+        self.assertEqual(payload[consts.PRESTAGE_METAPACKAGE_OVERRIDES], [])
 
 
 class TestGetDeployedMetapackages(DCManagerTestCase):

@@ -358,6 +358,13 @@ PRESTAGE_SOFTWARE_VERSION = "prestage-software-version"
 PRESTAGE_REQUEST_RELEASE = "release"
 PRESTAGE_FOR_INSTALL = "for_install"
 PRESTAGE_FOR_SW_DEPLOY = "for_sw_deploy"
+# Prestage of a metapackage deployment: the files of the release_id major plus
+# 'software deploy prestage <release_id>' with either metapackage_overrides or
+# pre_upgrade_deploy (names follow the 'software deploy prestage' command)
+PRESTAGE_FOR_SW_DEPLOY_MP = "for_sw_deploy_mp"
+PRESTAGE_RELEASE_ID = "release_id"
+PRESTAGE_METAPACKAGE_OVERRIDES = "metapackage_overrides"
+PRESTAGE_PRE_UPGRADE_DEPLOY = "pre_upgrade_deploy"
 # extra-vars to pass the system controller cached sw list to
 # prestage packages playbook
 PRESTAGE_SYSTEM_CONTROLLER_SW_LIST = "system_controller_sw_list"
