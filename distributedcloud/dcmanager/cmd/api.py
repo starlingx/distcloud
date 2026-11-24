@@ -20,7 +20,9 @@
 
 
 import logging as std_logging
+import os
 import sys
+import tempfile
 
 
 from oslo_service.backend import BackendType  # noqa: E402
@@ -45,6 +47,18 @@ CONF = cfg.CONF
 config.register_options()
 LOG = logging.getLogger("dcmanager.api")
 
+# webob saves the body of a large request, like the upload of a software
+# release ISO, to temporary files. Use /scratch instead of the default
+# temporary directory, which is not sized for those files.
+API_TMPDIR = "/scratch/dcmanager-api-tmpdir"
+
+
+def setup_tmpdir():
+    os.makedirs(API_TMPDIR, mode=0o700, exist_ok=True)
+    os.environ["TMPDIR"] = API_TMPDIR
+    # Drop any cached value, so tempfile uses the new TMPDIR
+    tempfile.tempdir = None
+
 
 def main():
     api_config.init(sys.argv[1:])
@@ -65,6 +79,7 @@ def main():
     )
     messaging.setup()
     dcorch_messaging.setup()
+    setup_tmpdir()
     service = DCApplication(application, "dcmanager-api", host, port, workers=workers)
 
     LOG.info("Starting...")

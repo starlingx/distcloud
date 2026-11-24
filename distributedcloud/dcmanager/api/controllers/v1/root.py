@@ -20,6 +20,7 @@ from dcmanager.api.controllers.v1 import alarm_manager
 from dcmanager.api.controllers.v1 import notifications
 from dcmanager.api.controllers.v1 import peer_group_association
 from dcmanager.api.controllers.v1 import phased_subcloud_deploy
+from dcmanager.api.controllers.v1 import software
 from dcmanager.api.controllers.v1 import subcloud_backup
 from dcmanager.api.controllers.v1 import subcloud_deploy
 from dcmanager.api.controllers.v1 import subcloud_group
@@ -67,6 +68,7 @@ class Controller(object):
                 peer_group_association.PeerGroupAssociationsController
             )
             sub_controllers["system-peers"] = system_peers.SystemPeersController
+            sub_controllers["software"] = software.SoftwareController
 
         for name, ctrl in sub_controllers.items():
             setattr(self, name, ctrl)

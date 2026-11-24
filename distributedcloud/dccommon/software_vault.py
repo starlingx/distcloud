@@ -1,0 +1,102 @@
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+"""Index of the software release files stored in the dc-vault.
+
+The release files (ISO/SIG and .patch) used to manage the subclouds are
+stored in /opt/dc-vault/software/<YY.MM>/. Each major release directory
+holds an index file that describes each ISO and .patch file, so the
+release files do not need to be opened again to select the files to
+prestage.
+
+Index format: a header line followed by one line per ISO or .patch file,
+with the fields separated by a space. The sig field is the signature file
+of an ISO, or "-" for a .patch file.
+
+    file release_id sw_version type sig
+    starlingx-27.03.0.iso starlingx-27.03.0 27.03.0 ga-iso starlingx-27.03.0.sig
+    starlingx-27.03.1.patch starlingx-27.03.1 27.03.1 patch -
+"""
+
+import contextlib
+import os
+import tempfile
+
+from oslo_log import log as logging
+
+from dccommon import consts
+
+LOG = logging.getLogger(__name__)
+
+INDEX_FILENAME = "index-filename-to-relid.txt"
+INDEX_FIELDS = ("file", "release_id", "sw_version", "type", "sig")
+INDEX_NO_SIG = "-"
+
+TYPE_GA_ISO = "ga-iso"
+TYPE_PREPATCHED_ISO = "prepatched-iso"
+TYPE_PATCH = "patch"
+ISO_TYPES = (TYPE_GA_ISO, TYPE_PREPATCHED_ISO)
+
+
+def get_vault_dir(major_release):
+    """Get the dc-vault directory of a major release (YY.MM)."""
+    return os.path.join(consts.SOFTWARE_VAULT_DIR, major_release)
+
+
+def get_index_path(major_release):
+    """Get the index file path of a major release (YY.MM)."""
+    return os.path.join(get_vault_dir(major_release), INDEX_FILENAME)
+
+
+def read_index(major_release):
+    """Read the index of a major release.
+
+    :param major_release: major release (YY.MM)
+    :return: list of dicts with the INDEX_FIELDS keys, empty if the index
+        does not exist
+    """
+    entries = []
+    try:
+        with open(get_index_path(major_release), "r", encoding="utf-8") as f:
+            for line_number, line in enumerate(f, start=1):
+                fields = line.split()
+                if not fields or tuple(fields) == INDEX_FIELDS:
+                    continue
+                if len(fields) != len(INDEX_FIELDS):
+                    LOG.warning(
+                        f"Skipping invalid line {line_number} of the "
+                        f"{major_release} dc-vault index: {line.strip()}"
+                    )
+                    continue
+                entries.append(dict(zip(INDEX_FIELDS, fields)))
+    except FileNotFoundError:
+        pass
+    return entries
+
+
+def write_index(major_release, entries):
+    """Write the index of a major release.
+
+    The index is written to a temporary file first and then renamed, so a
+    reader never sees a partial index. The writers must be serialized by
+    the caller.
+
+    :param major_release: major release (YY.MM)
+    :param entries: list of dicts with the INDEX_FIELDS keys
+    """
+    vault_dir = get_vault_dir(major_release)
+    os.makedirs(vault_dir, mode=0o755, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=vault_dir, prefix=".index-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(" ".join(INDEX_FIELDS) + "\n")
+            for entry in sorted(entries, key=lambda e: e["file"]):
+                f.write(" ".join(entry[field] for field in INDEX_FIELDS) + "\n")
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, get_index_path(major_release))
+    except Exception:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(tmp_path)
+        raise

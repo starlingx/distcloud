@@ -2582,6 +2582,98 @@ paths:
           description: Unprocessable entity
         '500':
           description: Internal server error
+  /v1.0/software:
+    post:
+      summary: Upload software release files to the dc-vault
+      description: |
+        Upload ISO/SIG and .patch files to the dc-vault, in
+        /opt/dc-vault/software/<YY.MM>/, for subcloud software
+        management only. The release of each file is read from its
+        contents and the dc-vault index of its major release is
+        updated.
+
+        Rules:
+        - An ISO is uploaded with its .sig file.
+        - A GA ISO or a .patch file can be uploaded on its own.
+        - A prepatched ISO requires the .patch file of the same
+          release, in the same upload or already in the dc-vault.
+        - An uploaded ISO replaces the earlier ISO of its major
+          release.
+
+        The files are sent in the request body (multipart/form-data)
+        or, with --local, only their paths are sent (application/json)
+        and the files are read from the active controller.
+      operationId: uploadSoftware
+      tags:
+      - software
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                  description: ISO, SIG and .patch files
+          application/json:
+            schema:
+              type: object
+              required:
+              - local_files
+              properties:
+                local_files:
+                  type: array
+                  items:
+                    type: string
+                  description: Absolute paths of the files on the active
+                    controller
+            example:
+              local_files:
+              - /home/sysadmin/starlingx-27.03.1.patch
+      responses:
+        '200':
+          description: Files uploaded successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        file:
+                          type: string
+                        release_id:
+                          type: string
+                        sw_version:
+                          type: string
+                        type:
+                          type: string
+                          enum:
+                          - ga-iso
+                          - prepatched-iso
+                          - patch
+                        sig:
+                          type: string
+              example:
+                files:
+                - file: starlingx-27.03.1.patch
+                  release_id: starlingx-27.03.1
+                  sw_version: 27.03.1
+                  type: patch
+                  sig: '-'
+        '400':
+          description: Bad request - invalid files or upload rules
+        '507':
+          description: Insufficient disk space
+        '500':
+          description: Internal server error
 tags:
 - name: root
   description: Root API endpoint provides version information for the
@@ -2643,6 +2735,10 @@ tags:
   description: Notifications API allows external systems to send notifications
     to
     the System Controller.
+- name: software
+  description: Software APIs allow for the upload of the release files used to
+    manage
+    the subcloud software to the dc-vault.
 openapi: 3.0.2
 components:
   schemas:

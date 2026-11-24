@@ -1,0 +1,323 @@
+#
+# Copyright (c) 2026 Wind River Systems, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+
+import errno
+import os
+import shutil
+import tempfile
+
+import mock
+
+from dccommon import consts as dccommon_consts
+from dccommon import software_vault
+from dcmanager.common import exceptions
+from dcmanager.common import software_upload
+from dcmanager.tests.base import DCManagerTestCase
+
+MAJOR_RELEASE = "27.03"
+
+# Release of each test file, as returned by software_client.release_file
+RELEASES = {
+    "ga.iso": ("starlingx-27.03.0", "27.03.0", False),
+    "prepatched.iso": ("starlingx-27.03.2", "27.03.2", True),
+    "legacy.iso": ("starlingx-26.03.0", "26.03.0", None),
+    "p1.patch": ("starlingx-27.03.1", "27.03.1", None),
+    "p2.patch": ("starlingx-27.03.2", "27.03.2", None),
+    "p2-renamed.patch": ("starlingx-27.03.2", "27.03.2", None),
+    "other-major.patch": ("starlingx-26.10.1", "26.10.1", None),
+}
+
+
+class TestSoftwareUpload(DCManagerTestCase):
+    """Test class for the dc-vault software upload"""
+
+    def setUp(self):
+        super().setUp()
+        self.vault_dir = tempfile.mkdtemp()
+        self.src_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.vault_dir, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, self.src_dir, ignore_errors=True)
+        mock_patch = mock.patch.object(
+            dccommon_consts, "SOFTWARE_VAULT_DIR", self.vault_dir
+        )
+        mock_patch.start()
+        self.addCleanup(mock_patch.stop)
+        self.release_dir = os.path.join(self.vault_dir, MAJOR_RELEASE)
+
+        self.mock_get_release_info_list = self._mock_object(
+            software_upload.release_file, "get_release_info_list"
+        )
+        self.mock_get_release_info_list.side_effect = self._fake_release_info
+
+    @staticmethod
+    def _fake_release_info(paths):
+        output = []
+        for path in paths:
+            filename = os.path.basename(path)
+            if filename not in RELEASES:
+                output.append({"file": path, "error": "Invalid release file"})
+                continue
+            release_id, sw_version, prepatched_iso = RELEASES[filename]
+            output.append(
+                {
+                    "file": path,
+                    "type": "iso" if filename.endswith(".iso") else "patch",
+                    "release_id": release_id,
+                    "sw_version": sw_version,
+                    "prepatched_iso": prepatched_iso,
+                }
+            )
+        return output
+
+    def _create_files(self, *filenames):
+        files = {}
+        for filename in filenames:
+            path = os.path.join(self.src_dir, filename)
+            with open(path, "w") as f:
+                f.write(f"content of {filename}")
+            files[filename] = path
+        return files
+
+    def _upload(self, *filenames, move=False):
+        return software_upload.upload_release_files(
+            self._create_files(*filenames), move=move
+        )
+
+    def _assert_vault(self, filenames, major_release=MAJOR_RELEASE):
+        release_dir = os.path.join(self.vault_dir, major_release)
+        stored = sorted(f for f in os.listdir(release_dir) if not f.startswith("."))
+        self.assertEqual(
+            sorted(list(filenames) + [software_vault.INDEX_FILENAME]), stored
+        )
+
+    def _assert_index(self, expected, major_release=MAJOR_RELEASE):
+        index = software_vault.read_index(major_release)
+        self.assertEqual(
+            sorted(expected), sorted((e["file"], e["type"], e["sig"]) for e in index)
+        )
+
+    def _assert_upload_fails(self, message, *filenames):
+        exception = self.assertRaises(
+            exceptions.SoftwareUploadFailed, self._upload, *filenames
+        )
+        self.assertIn(message, str(exception))
+
+    def test_upload_ga_iso(self):
+        uploaded = self._upload("ga.iso", "ga.sig")
+
+        self.assertEqual(
+            [
+                {
+                    "file": "ga.iso",
+                    "release_id": "starlingx-27.03.0",
+                    "sw_version": "27.03.0",
+                    "type": software_vault.TYPE_GA_ISO,
+                    "sig": "ga.sig",
+                }
+            ],
+            uploaded,
+        )
+        self._assert_vault(["ga.iso", "ga.sig"])
+        self._assert_index([("ga.iso", "ga-iso", "ga.sig")])
+        # The .sig file is not read
+        self.mock_get_release_info_list.assert_called_once_with(
+            [os.path.join(self.src_dir, "ga.iso")]
+        )
+
+    def test_upload_patch(self):
+        self._upload("p1.patch")
+
+        self._assert_vault(["p1.patch"])
+        self._assert_index([("p1.patch", "patch", "-")])
+
+    def test_upload_prepatched_iso_with_patch(self):
+        self._upload("prepatched.iso", "prepatched.sig", "p2.patch")
+
+        self._assert_vault(["prepatched.iso", "prepatched.sig", "p2.patch"])
+        self._assert_index(
+            [
+                ("prepatched.iso", "prepatched-iso", "prepatched.sig"),
+                ("p2.patch", "patch", "-"),
+            ]
+        )
+
+    def test_upload_prepatched_iso_with_patch_in_vault(self):
+        self._upload("p2.patch")
+
+        self._upload("prepatched.iso", "prepatched.sig")
+
+        self._assert_index(
+            [
+                ("prepatched.iso", "prepatched-iso", "prepatched.sig"),
+                ("p2.patch", "patch", "-"),
+            ]
+        )
+
+    def test_upload_prepatched_iso_without_patch_fails(self):
+        self._upload("p1.patch")
+
+        self._assert_upload_fails(
+            "requires the .patch file of starlingx-27.03.2",
+            "prepatched.iso",
+            "prepatched.sig",
+        )
+        self._assert_vault(["p1.patch"])
+
+    def test_rejected_upload_does_not_create_release_dir(self):
+        self._assert_upload_fails(
+            "requires the .patch file of starlingx-27.03.2",
+            "prepatched.iso",
+            "prepatched.sig",
+        )
+        self.assertFalse(os.path.exists(self.release_dir))
+
+    def test_upload_prepatched_iso_replaces_ga_iso(self):
+        self._upload("ga.iso", "ga.sig", "p1.patch")
+
+        self._upload("prepatched.iso", "prepatched.sig", "p2.patch")
+
+        self._assert_vault(["prepatched.iso", "prepatched.sig", "p1.patch", "p2.patch"])
+        self._assert_index(
+            [
+                ("prepatched.iso", "prepatched-iso", "prepatched.sig"),
+                ("p1.patch", "patch", "-"),
+                ("p2.patch", "patch", "-"),
+            ]
+        )
+
+    def test_upload_ga_iso_replaces_iso(self):
+        self._upload("prepatched.iso", "prepatched.sig", "p2.patch")
+
+        self._upload("ga.iso", "ga.sig")
+
+        self._assert_vault(["ga.iso", "ga.sig", "p2.patch"])
+
+    def test_upload_patch_replaces_same_release(self):
+        self._upload("p2.patch")
+
+        self._upload("p2-renamed.patch")
+
+        self._assert_vault(["p2-renamed.patch"])
+        self._assert_index([("p2-renamed.patch", "patch", "-")])
+
+    def test_upload_same_file_again(self):
+        self._upload("ga.iso", "ga.sig")
+
+        self._upload("ga.iso", "ga.sig")
+
+        self._assert_vault(["ga.iso", "ga.sig"])
+        self._assert_index([("ga.iso", "ga-iso", "ga.sig")])
+
+    def test_upload_legacy_iso_is_ga_iso(self):
+        self._upload("legacy.iso", "legacy.sig")
+
+        self._assert_index([("legacy.iso", "ga-iso", "legacy.sig")], "26.03")
+
+    def test_upload_files_of_two_major_releases(self):
+        self._upload("p1.patch", "other-major.patch")
+
+        self._assert_vault(["p1.patch"])
+        self._assert_vault(["other-major.patch"], "26.10")
+
+    def test_upload_with_move(self):
+        files = self._create_files("p1.patch")
+
+        software_upload.upload_release_files(files, move=True)
+
+        self.assertFalse(os.path.exists(files["p1.patch"]))
+        self._assert_vault(["p1.patch"])
+
+    def test_upload_two_isos_of_the_same_major_release_fails(self):
+        self._assert_upload_fails(
+            "Only one ISO can be uploaded for release 27.03",
+            "ga.iso",
+            "ga.sig",
+            "prepatched.iso",
+            "prepatched.sig",
+            "p2.patch",
+        )
+
+    def test_upload_iso_without_sig_fails(self):
+        self._assert_upload_fails("The signature file ga.sig", "ga.iso")
+
+    def test_upload_sig_without_iso_fails(self):
+        self._assert_upload_fails("The ISO file ga.iso", "ga.sig")
+
+    def test_upload_unsupported_file_fails(self):
+        self._assert_upload_fails("Unsupported files: notes.txt", "notes.txt")
+
+    def test_upload_without_files_fails(self):
+        self._assert_upload_fails("No files to upload")
+
+    def test_upload_unreadable_release_fails(self):
+        self._assert_upload_fails(
+            "unknown.patch: Invalid release file", "p1.patch", "unknown.patch"
+        )
+        self.assertFalse(os.path.exists(self.release_dir))
+
+    def test_upload_without_release_in_result_fails(self):
+        self.mock_get_release_info_list.side_effect = None
+        self.mock_get_release_info_list.return_value = []
+
+        self._assert_upload_fails("p1.patch: no release found", "p1.patch")
+
+    @mock.patch.object(shutil, "disk_usage")
+    def test_upload_without_disk_space_fails(self, mock_disk_usage):
+        mock_disk_usage.return_value = mock.Mock(free=0)
+
+        self.assertRaises(exceptions.InsufficientVaultSpace, self._upload, "p1.patch")
+        self.assertFalse(os.path.exists(self.release_dir))
+
+    def _mock_no_disk_space(self):
+        mock_disk_usage = self._mock_object(shutil, "disk_usage")
+        mock_disk_usage.return_value = mock.Mock(free=0)
+
+    def test_upload_file_already_in_vault(self):
+        self._upload("ga.iso", "ga.sig")
+        self._mock_no_disk_space()
+        files = {
+            "ga.iso": os.path.join(self.release_dir, "ga.iso"),
+            "ga.sig": os.path.join(self.release_dir, "ga.sig"),
+        }
+
+        # The files are not copied again, so no disk space is required
+        software_upload.upload_release_files(files)
+
+        self._assert_vault(["ga.iso", "ga.sig"])
+        self._assert_index([("ga.iso", "ga-iso", "ga.sig")])
+
+    def test_upload_same_name_requires_space_for_new_file(self):
+        self._upload("p1.patch")
+        # It would only fit if the existing file with the same name was
+        # counted as freed space
+        self._mock_no_disk_space()
+
+        self.assertRaises(exceptions.InsufficientVaultSpace, self._upload, "p1.patch")
+        self._assert_vault(["p1.patch"])
+
+    def test_upload_without_space_when_storing_fails(self):
+        self._upload("p1.patch")
+        mock_copyfile = self._mock_object(shutil, "copyfile")
+        mock_copyfile.side_effect = OSError(errno.ENOSPC, "No space left")
+
+        self.assertRaises(
+            exceptions.InsufficientVaultSpace, self._upload, "p2-renamed.patch"
+        )
+        # No temporary file is left
+        self._assert_vault(["p1.patch"])
+
+    def test_index_does_not_list_removed_files_when_storing_fails(self):
+        self._upload("ga.iso", "ga.sig", "p1.patch")
+        mock_copyfile = self._mock_object(shutil, "copyfile")
+        mock_copyfile.side_effect = OSError(errno.EIO, "I/O error")
+
+        self.assertRaises(
+            OSError, self._upload, "prepatched.iso", "prepatched.sig", "p2.patch"
+        )
+        # The GA ISO was removed to free the disk space, so it is not in the
+        # index anymore
+        self._assert_vault(["p1.patch"])
+        self._assert_index([("p1.patch", "patch", "-")])

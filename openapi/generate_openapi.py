@@ -405,6 +405,16 @@ def build_openapi_spec():
             ),
         }
     )
+    spec.tag(
+        {
+            "name": "software",
+            "description": (
+                "Software APIs allow for the upload of"
+                " the release files used to manage the"
+                " subcloud software to the dc-vault."
+            ),
+        }
+    )
 
     # Load schemas from schemas.yaml using relative path
     schemas_file = os.path.join(get_script_dir(), "schemas.yaml")
@@ -442,6 +452,7 @@ def build_openapi_spec():
         "/v1.0/subcloud-peer-groups": "v1/subcloud_peer_group.py",
         "/v1.0/system-peers": "v1/system_peers.py",
         "/v1.0/peer-group-associations": "v1/peer_group_association.py",
+        "/v1.0/software": "v1/software.py",
     }
 
     total_operations = 0
