@@ -148,11 +148,6 @@ scheduler_opts = [
         help="Num days remaining for a kube rootca to be out-of-sync",
     ),
     cfg.IntOpt(
-        "audit_interval",
-        default=900,
-        help="default time interval for firmware and root-ca audits",
-    ),
-    cfg.IntOpt(
         "orchestration_interval",
         default=120,
         help="default time interval for retrieving pending steps during processing",

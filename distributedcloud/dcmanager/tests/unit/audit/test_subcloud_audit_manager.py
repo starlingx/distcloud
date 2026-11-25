@@ -330,3 +330,49 @@ class TestSubcloudAuditManager(DCManagerTestCase):
                 continue
 
             self.assertTrue(result[audit])
+
+    def test_state_update_counter_starts_near_its_cap(self):
+        """The first subcloud state update should not wait a full hour.
+
+        audit_count is seeded close to its cap so the state update happens
+        on an early pass of the periodic loop.
+        """
+        self.assertEqual(
+            subcloud_audit_manager.SUBCLOUD_STATE_UPDATE_ITERATIONS - 2,
+            self.subcloud_audit_manager.audit_count,
+        )
+
+    def test_all_audits_triggered_every_cycle(self):
+        """Every audit runs on every cycle, with no rate limiting.
+
+        The firmware and kube rootca audits used to be gated to run once
+        per hour. The dcagent caches the subcloud response, so they now run
+        as often as the software and kubernetes audits.
+        """
+        for _ in range(10):
+            (
+                audit_firmware,
+                audit_kubernetes,
+                audit_kube_rootca_updates,
+                audit_software,
+            ) = self.subcloud_audit_manager._get_audits_needed()
+
+            self.assertTrue(audit_firmware)
+            self.assertTrue(audit_kubernetes)
+            self.assertTrue(audit_kube_rootca_updates)
+            self.assertTrue(audit_software)
+
+    def test_force_flags_cleared_after_audits_are_determined(self):
+        """A requested audit must clear its force flag once consumed."""
+        am = self.subcloud_audit_manager
+        am.trigger_firmware_audit(self.ctx)
+        am.trigger_kubernetes_audit(self.ctx)
+        am.trigger_kube_rootca_update_audit(self.ctx)
+        am.trigger_software_audit(self.ctx)
+
+        am._get_audits_needed()
+
+        self.assertFalse(am.force_firmware_audit)
+        self.assertFalse(am.force_kubernetes_audit)
+        self.assertFalse(am.force_kube_rootca_update_audit)
+        self.assertFalse(am.force_software_audit)

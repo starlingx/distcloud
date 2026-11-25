@@ -52,8 +52,6 @@ SUBCLOUD_STATE_UPDATE_ITERATIONS = (
 # Name of starlingx openstack helm application
 HELM_APP_OPENSTACK = "openstack"
 
-# Every 4 software audits triggers
-ONE_HOUR_AUDIT_RATE = 4
 
 # Valid Deploy Status for auditing
 VALID_DEPLOY_STATE = [
@@ -106,10 +104,6 @@ class SubcloudAuditManager(manager.Manager):
         self.kubernetes_audit = kubernetes_audit.KubernetesAudit()
         self.kube_rootca_update_audit = kube_rootca_update_audit.KubeRootcaUpdateAudit()
         self.software_audit = software_audit.SoftwareAudit()
-        # Number of audits
-        self.audit_count = 0
-        # Trigger audits on startup
-        self.audit_time = 0
 
     def _add_missing_endpoints(self):
         # Update this flag file based on the most recent new endpoint
@@ -250,9 +244,6 @@ class SubcloudAuditManager(manager.Manager):
 
     def _get_audits_needed(self):
         """Returns which (if any) extra audits are needed."""
-        audit_firmware = False
-        audit_kube_rootca_updates = False
-
         # Trigger a software audit
         LOG.info("Trigger software audit")
         audit_software = True
@@ -263,36 +254,15 @@ class SubcloudAuditManager(manager.Manager):
         audit_kubernetes = True
         SubcloudAuditManager.reset_force_kubernetes_audit()
 
-        current_time = time.time()
-        # Determine whether to trigger audits of each subcloud
-        if current_time - self.audit_time >= CONF.scheduler.audit_interval:
-            self.audit_time = current_time
-            self.audit_count += 1
+        # Trigger a firmware audit
+        LOG.info("Trigger firmware audit")
+        audit_firmware = True
+        SubcloudAuditManager.reset_force_firmware_audit()
 
-            # Every other audit will trigger at a 1-hour rate.
-            if self.audit_count % ONE_HOUR_AUDIT_RATE == 1:
-                # Triggers firmware and root CA audits
-                # by setting audit variables to True, then resets the "force_audit"
-                # flags to disable forced execution after the audit runs.
-                LOG.info("Trigger firmware audit")
-                audit_firmware = True
-                SubcloudAuditManager.reset_force_firmware_audit()
-
-                LOG.info("Trigger kube rootca update audit")
-                audit_kube_rootca_updates = True
-                SubcloudAuditManager.reset_force_kube_rootca_update_audit()
-
-        # Trigger a firmware audit as it is changed through proxy
-        if SubcloudAuditManager.force_firmware_audit:
-            LOG.info("Trigger firmware audit")
-            audit_firmware = True
-            SubcloudAuditManager.reset_force_firmware_audit()
-
-        # Trigger a kube rootca update audit as it is changed through proxy
-        if SubcloudAuditManager.force_kube_rootca_update_audit:
-            LOG.info("Trigger kube rootca update audit")
-            audit_kube_rootca_updates = True
-            SubcloudAuditManager.reset_force_kube_rootca_update_audit()
+        # Trigger a kube rootca update audit
+        LOG.info("Trigger kube rootca update audit")
+        audit_kube_rootca_updates = True
+        SubcloudAuditManager.reset_force_kube_rootca_update_audit()
 
         return (
             audit_firmware,
