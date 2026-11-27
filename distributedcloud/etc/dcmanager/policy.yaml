@@ -190,3 +190,7 @@
 # Modify system peer.
 # PATCH  /v1.0/system-peers/{system_peer}
 #"dc_api:system_peers:modify": "rule:admin_or_configurator"
+
+# Upload software release files to the dc-vault.
+# POST  /v1.0/software
+#"dc_api:software:upload": "rule:admin_or_configurator"

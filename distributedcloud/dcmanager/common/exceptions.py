@@ -346,3 +346,11 @@ class RestorePreparationError(DCManagerException):
 
 class NetworkReconfigFailedException(DCManagerException):
     message = _("Failed to reconfigure routes or endpoint map to subcloud %(subcloud)s")
+
+
+class SoftwareUploadFailed(DCManagerException):
+    message = _("%(details)s")
+
+
+class InsufficientVaultSpace(DCManagerException):
+    message = _("Insufficient disk space in %(target_dir)s: %(details)s")

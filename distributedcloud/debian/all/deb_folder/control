@@ -54,7 +54,8 @@ Package: distributedcloud-dcmanager
 Architecture: any
 Depends:
  ${misc:Depends},
- ${python3:Depends}
+ ${python3:Depends},
+ software-client
 Description: Distributed Cloud Manager
  Distributed Cloud Manager
 
