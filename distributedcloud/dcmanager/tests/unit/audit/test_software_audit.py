@@ -318,3 +318,17 @@ class TestSoftwareAudit(DCManagerTestCase):
         payload = self._get_software_audit_data()
 
         self.assertEqual(["infra_9.0.2"], payload["deployed_metapackages"])
+
+    def test_software_audit_subcloud_release_removing(self):
+        """A subcloud release in the removing state -> out-of-sync.
+
+        The deployed releases still match RegionOne, so the out-of-sync status
+        comes from the removing-state check, which allows the cleanup strategy
+        to finish removing the release.
+        """
+        self.mock_subcloud_softwareclient.list.return_value = (
+            self.fake_in_sync_releases
+            + [self._create_fake_release("starlingx-8.0.2", "removing", "8.0.2")]
+        )
+
+        self._test_software_audit(dccommon_consts.SYNC_STATUS_OUT_OF_SYNC, "9.0")

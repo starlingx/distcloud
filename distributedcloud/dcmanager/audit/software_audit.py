@@ -139,6 +139,11 @@ class SoftwareAudit(object):
             for release in subcloud_releases
             if release["state"] in (software_v1.DEPLOYED, software_v1.DEPLOYED_PARTIAL)
         }
+        removing_subcloud_releases = {
+            release["release_id"]
+            for release in subcloud_releases
+            if release["state"] == software_v1.REMOVING
+        }
         subcloud_metapackages = utils.get_deployed_metapackages(subcloud_releases)
         # TODO(vgluzrom): change audit logic when software supports auditing
         # optional patches
@@ -146,6 +151,11 @@ class SoftwareAudit(object):
         latest_central_release = utils.get_latest_minor_release(expected_releases)
         latest_subcloud_release = utils.get_latest_minor_release(deployed_releases)
         if latest_central_release != latest_subcloud_release:
+            sync_status = dccommon_consts.SYNC_STATUS_OUT_OF_SYNC
+        # If any subcloud release is in 'removing' state, we need to mark it as
+        # out-of-sync so that the cleanup strategy can be used
+        # to finish removing the release
+        elif removing_subcloud_releases:
             sync_status = dccommon_consts.SYNC_STATUS_OUT_OF_SYNC
         # For the deployed-partial state, the system controller and the subcloud
         # are only in-sync when they have the same metapackages deployed. If one
