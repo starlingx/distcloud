@@ -11,13 +11,17 @@ holds an index file that describes each ISO and .patch file, so the
 release files do not need to be opened again to select the files to
 prestage.
 
-Index format: a header line followed by one line per ISO or .patch file,
-with the fields separated by a space. The sig field is the signature file
-of an ISO, or "-" for a .patch file.
+Index format: a comment line with the field names, followed by one line
+per ISO or .patch file, with the fields separated by a space. The sig field
+is the signature file of an ISO, or "-" for a .patch file. The
+reboot_required field is Y or N, as the RR column of software list (Y for
+an ISO).
 
-    file release_id sw_version type sig
-    starlingx-27.03.0.iso starlingx-27.03.0 27.03.0 ga-iso starlingx-27.03.0.sig
-    starlingx-27.03.1.patch starlingx-27.03.1 27.03.1 patch -
+    # file release_id sw_version type sig reboot_required
+    starlingx-27.03.0.iso starlingx-27.03.0 27.03.0 ga-iso starlingx-27.03.0.sig Y
+    starlingx-27.03.1.patch starlingx-27.03.1 27.03.1 patch - N
+
+Lines starting with # are comments.
 """
 
 import contextlib
@@ -32,8 +36,8 @@ from dccommon import consts
 LOG = logging.getLogger(__name__)
 
 INDEX_FILENAME = "index-filename-to-relid.txt"
-INDEX_FIELDS = ("file", "release_id", "sw_version", "type", "sig")
-INDEX_NO_SIG = "-"
+INDEX_FIELDS = ("file", "release_id", "sw_version", "type", "sig", "reboot_required")
+INDEX_NO_VALUE = "-"
 
 TYPE_GA_ISO = "ga-iso"
 TYPE_PREPATCHED_ISO = "prepatched-iso"
@@ -75,7 +79,7 @@ def read_index(major_release):
         with open(get_index_path(major_release), "r", encoding="utf-8") as f:
             for line_number, line in enumerate(f, start=1):
                 fields = line.split()
-                if not fields or tuple(fields) == INDEX_FIELDS:
+                if not fields or fields[0].startswith("#"):
                     continue
                 if len(fields) != len(INDEX_FIELDS):
                     LOG.warning(
@@ -104,7 +108,7 @@ def write_index(major_release, entries):
     fd, tmp_path = tempfile.mkstemp(dir=vault_dir, prefix=".index-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(" ".join(INDEX_FIELDS) + "\n")
+            f.write("# " + " ".join(INDEX_FIELDS) + "\n")
             for entry in sorted(entries, key=lambda e: e["file"]):
                 f.write(" ".join(entry[field] for field in INDEX_FIELDS) + "\n")
         os.chmod(tmp_path, 0o644)

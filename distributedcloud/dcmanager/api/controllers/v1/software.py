@@ -204,6 +204,9 @@ class SoftwareController(object):
                               enum: [ga-iso, prepatched-iso, patch]
                             sig:
                               type: string
+                            reboot_required:
+                              type: string
+                              enum: [Y, N]
                   example:
                     files:
                     - file: starlingx-27.03.1.patch
@@ -211,6 +214,7 @@ class SoftwareController(object):
                       sw_version: 27.03.1
                       type: patch
                       sig: "-"
+                      reboot_required: N
             400:
               description: Bad request - invalid files or upload rules
             507:

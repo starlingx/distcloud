@@ -2689,6 +2689,11 @@ paths:
                           - patch
                         sig:
                           type: string
+                        reboot_required:
+                          type: string
+                          enum:
+                          - Y
+                          - N
               example:
                 files:
                 - file: starlingx-27.03.1.patch
@@ -2696,6 +2701,7 @@ paths:
                   sw_version: 27.03.1
                   type: patch
                   sig: '-'
+                  reboot_required: N
         '400':
           description: Bad request - invalid files or upload rules
         '507':

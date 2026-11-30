@@ -161,7 +161,12 @@ def build_index_entries(filenames, release_info):
             sig = _sig_name(filename)
         else:
             file_type = software_vault.TYPE_PATCH
-            sig = software_vault.INDEX_NO_SIG
+            sig = software_vault.INDEX_NO_VALUE
+        # As the RR column of software list. The release_file library always
+        # returns it, so a missing value is a build issue
+        if info.get("reboot_required") is None:
+            _fail(f"{filename}: no reboot required value in its release info")
+        reboot_required = "Y" if info["reboot_required"] else "N"
         major_release = utils.get_major_release(info["sw_version"])
         if not major_release:
             _fail(f"{filename}: invalid software version {info['sw_version']}")
@@ -172,6 +177,7 @@ def build_index_entries(filenames, release_info):
                 "sw_version": info["sw_version"],
                 "type": file_type,
                 "sig": sig,
+                "reboot_required": reboot_required,
             }
         )
     return entries_by_major
@@ -180,7 +186,7 @@ def build_index_entries(filenames, release_info):
 def _files_of(entry):
     """Get the file names of an index entry: the file and its .sig, if any."""
     filenames = [entry["file"]]
-    if entry["sig"] != software_vault.INDEX_NO_SIG:
+    if entry["sig"] != software_vault.INDEX_NO_VALUE:
         filenames.append(entry["sig"])
     return filenames
 

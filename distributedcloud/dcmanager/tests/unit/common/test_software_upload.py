@@ -19,19 +19,20 @@ from dcmanager.tests.base import DCManagerTestCase
 
 MAJOR_RELEASE = "27.03"
 
-# Release of each test file, as returned by software_client.release_file
+# Release of each test file, as returned by software_client.release_file:
+# release_id, sw_version, prepatched_iso, reboot_required
 RELEASES = {
-    "ga.iso": ("starlingx-27.03.0", "27.03.0", False),
-    "prepatched.iso": ("starlingx-27.03.2", "27.03.2", True),
-    "legacy.iso": ("starlingx-26.03.0", "26.03.0", None),
-    "p1.patch": ("starlingx-27.03.1", "27.03.1", None),
-    "p2.patch": ("starlingx-27.03.2", "27.03.2", None),
-    "p2-renamed.patch": ("starlingx-27.03.2", "27.03.2", None),
-    "p3.patch": ("starlingx-27.03.3", "27.03.3", None),
-    "other-major.patch": ("starlingx-26.10.1", "26.10.1", None),
-    "other-prepatched.iso": ("starlingx-26.10.1", "26.10.1", True),
-    "other-p2.patch": ("starlingx-26.10.2", "26.10.2", None),
-    "other-prepatched-p2.iso": ("starlingx-26.10.2", "26.10.2", True),
+    "ga.iso": ("starlingx-27.03.0", "27.03.0", False, True),
+    "prepatched.iso": ("starlingx-27.03.2", "27.03.2", True, True),
+    "legacy.iso": ("starlingx-26.03.0", "26.03.0", None, True),
+    "p1.patch": ("starlingx-27.03.1", "27.03.1", None, False),
+    "p2.patch": ("starlingx-27.03.2", "27.03.2", None, True),
+    "p2-renamed.patch": ("starlingx-27.03.2", "27.03.2", None, True),
+    "p3.patch": ("starlingx-27.03.3", "27.03.3", None, True),
+    "other-major.patch": ("starlingx-26.10.1", "26.10.1", None, False),
+    "other-prepatched.iso": ("starlingx-26.10.1", "26.10.1", True, True),
+    "other-p2.patch": ("starlingx-26.10.2", "26.10.2", None, False),
+    "other-prepatched-p2.iso": ("starlingx-26.10.2", "26.10.2", True, True),
 }
 
 # Prepatched ISO with its .patch file, uploaded first by most of the tests
@@ -90,7 +91,7 @@ class TestSoftwareUpload(DCManagerTestCase):
             if filename not in RELEASES:
                 output.append({"file": path, "error": "Invalid release file"})
                 continue
-            release_id, sw_version, prepatched_iso = RELEASES[filename]
+            release_id, sw_version, prepatched_iso, reboot_required = RELEASES[filename]
             output.append(
                 {
                     "file": path,
@@ -98,6 +99,7 @@ class TestSoftwareUpload(DCManagerTestCase):
                     "release_id": release_id,
                     "sw_version": sw_version,
                     "prepatched_iso": prepatched_iso,
+                    "reboot_required": reboot_required,
                 }
             )
         return output
@@ -146,6 +148,7 @@ class TestSoftwareUpload(DCManagerTestCase):
                     "sw_version": "27.03.0",
                     "type": software_vault.TYPE_GA_ISO,
                     "sig": "ga.sig",
+                    "reboot_required": "Y",
                 }
             ],
             uploaded,
@@ -156,6 +159,34 @@ class TestSoftwareUpload(DCManagerTestCase):
         self.mock_get_release_info_list.assert_called_once_with(
             [os.path.join(self.src_dir, "ga.iso")]
         )
+
+    def test_upload_stores_reboot_required(self):
+        # The prepatched ISO with its .patch file and a lower .patch file
+        self._upload(*BASE_FILES, "p1.patch")
+
+        self.assertEqual(
+            {"prepatched.iso": "Y", "p2.patch": "Y", "p1.patch": "N"},
+            {
+                e["file"]: e["reboot_required"]
+                for e in software_vault.read_index(MAJOR_RELEASE)
+            },
+        )
+
+    def test_upload_without_reboot_required_in_release_info_fails(self):
+        # A release_file library that does not return reboot_required
+        def release_info(paths):
+            info = self._fake_release_info(paths)
+            for entry in info:
+                if entry["file"].endswith("p2.patch"):
+                    entry.pop("reboot_required")
+            return info
+
+        self.mock_get_release_info_list.side_effect = release_info
+
+        self._assert_upload_fails(
+            "p2.patch: no reboot required value in its release info", *BASE_FILES
+        )
+        self.assertFalse(os.path.exists(self.release_dir))
 
     def test_upload_patch_lower_than_iso(self):
         self._upload(*BASE_FILES)
