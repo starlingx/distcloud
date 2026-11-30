@@ -321,3 +321,59 @@ class TestSoftwareUpload(DCManagerTestCase):
         # index anymore
         self._assert_vault(["p1.patch"])
         self._assert_index([("p1.patch", "patch", "-")])
+
+    def test_upload_file_name_with_space_fails(self):
+        # The dc-vault index separates its fields with spaces
+        self._assert_upload_fails(
+            "File names cannot contain spaces: p1 (1).patch", "p1 (1).patch"
+        )
+        self.mock_get_release_info_list.assert_not_called()
+
+    def _create_vault_file(self, major_release, filename):
+        path = os.path.join(self.vault_dir, major_release, filename)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(f"content of {filename}")
+        return path
+
+    def test_upload_removes_stale_temporary_files(self):
+        # Left by uploads stopped while storing a file, e.g. by a swact
+        stale = [
+            self._create_vault_file(MAJOR_RELEASE, ".upload-ga.iso.tmp"),
+            self._create_vault_file("26.10", ".upload-other-major.patch.tmp"),
+        ]
+        other = self._create_vault_file(MAJOR_RELEASE, ".other.tmp")
+        real_check_disk_space = software_upload._check_disk_space
+
+        def check_disk_space(required, freed_size):
+            # Their space is available for the upload
+            self.assertFalse(any(os.path.exists(path) for path in stale))
+            real_check_disk_space(required, freed_size)
+
+        with mock.patch.object(
+            software_upload, "_check_disk_space", side_effect=check_disk_space
+        ):
+            self._upload("p1.patch")
+
+        self.assertTrue(os.path.exists(other))
+        self._assert_vault(["p1.patch"])
+
+    def test_upload_temporary_file_is_not_a_load_image(self):
+        # While a file is stored, its temporary name must not end in .iso or
+        # .sig, so the subcloud install does not take it as the load image
+        temporary_names = []
+        real_replace = os.replace
+
+        def fake_replace(source, target):
+            # The index is also written to a temporary file and renamed
+            if os.path.basename(target) != software_vault.INDEX_FILENAME:
+                temporary_names.append(os.path.basename(source))
+            real_replace(source, target)
+
+        with mock.patch.object(software_upload.os, "replace", fake_replace):
+            self._upload("ga.iso", "ga.sig")
+
+        self.assertEqual(
+            [".upload-ga.iso.tmp", ".upload-ga.sig.tmp"], sorted(temporary_names)
+        )
+        self._assert_vault(["ga.iso", "ga.sig"])

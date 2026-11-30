@@ -23,6 +23,7 @@ Rules:
 
 import contextlib
 import errno
+import glob
 import os
 import shutil
 
@@ -40,6 +41,9 @@ ISO_EXTENSION = ".iso"
 SIG_EXTENSION = ".sig"
 PATCH_EXTENSION = ".patch"
 UPLOAD_EXTENSIONS = (ISO_EXTENSION, SIG_EXTENSION, PATCH_EXTENSION)
+# Temporary name of a file while it is stored: .upload-<file>.tmp
+TMP_PREFIX = ".upload-"
+TMP_SUFFIX = ".tmp"
 
 
 def _fail(details):
@@ -65,6 +69,14 @@ def validate_filenames(filenames):
     duplicates = sorted({name for name in filenames if filenames.count(name) > 1})
     if duplicates:
         _fail(f"Duplicate file names: {', '.join(duplicates)}")
+
+    # The dc-vault index separates its fields with spaces
+    with_whitespace = [name for name in filenames if any(c.isspace() for c in name)]
+    if with_whitespace:
+        _fail(
+            f"File names cannot contain spaces: {', '.join(with_whitespace)}. "
+            "Rename the files before uploading them"
+        )
 
     unsupported = [
         name for name in filenames if _extension(name) not in UPLOAD_EXTENSIONS
@@ -274,6 +286,21 @@ def _check_disk_space(required, freed_size):
         )
 
 
+def _remove_stale_temporary_files():
+    """Remove the temporary files left in the dc-vault by an interrupted upload.
+
+    A temporary file is left when an upload is stopped while a file is
+    stored.
+    """
+    pattern = os.path.join(
+        dccommon_consts.SOFTWARE_VAULT_DIR, "*", f"{TMP_PREFIX}*{TMP_SUFFIX}"
+    )
+    for path in glob.glob(pattern):
+        LOG.warning(f"Removing {path}, left by an interrupted upload")
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(path)
+
+
 def _store_file(source, target, move):
     """Store a file in the dc-vault, replacing any file with the same name.
 
@@ -284,8 +311,10 @@ def _store_file(source, target, move):
     if _is_same_file(source, target):
         LOG.info(f"{target} is already in the dc-vault")
         return
+    # The temporary name does not end in .iso or .sig, so the subcloud install
+    # (get_vault_load_files) never takes a partial file as the load image
     tmp_target = os.path.join(
-        os.path.dirname(target), f".upload-{os.path.basename(target)}"
+        os.path.dirname(target), f"{TMP_PREFIX}{os.path.basename(target)}{TMP_SUFFIX}"
     )
     try:
         if move:
@@ -435,6 +464,8 @@ def upload_release_files(files, move=False):
         _plan_upload(major_release, entries_by_major[major_release], files)
         for major_release in sorted(entries_by_major)
     ]
+    # The space of the files left by an interrupted upload is available
+    _remove_stale_temporary_files()
     _check_disk_space(
         sum(plan.required_size for plan in plans),
         sum(plan.freed_size for plan in plans),
