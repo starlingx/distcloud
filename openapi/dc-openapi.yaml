@@ -2601,6 +2601,61 @@ paths:
         '500':
           description: Internal server error
   /v1.0/software:
+    get:
+      summary: List the software release files of the dc-vault
+      description: |
+        List the ISO/SIG and .patch files of the dc-vault, from the
+        dc-vault index of each major release, sorted by sw_version.
+        The release files are not opened.
+      operationId: listSoftware
+      tags:
+      - software
+      parameters:
+      - name: release
+        in: query
+        description: Major release (YY.MM) to list. All by default.
+        required: false
+        schema:
+          type: string
+        example: '27.03'
+      responses:
+        '200':
+          description: Files listed successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        release_id:
+                          type: string
+                        type:
+                          type: string
+                          enum:
+                          - ga-iso
+                          - prepatched-iso
+                          - patch
+                        reboot_required:
+                          type: string
+                          enum:
+                          - Y
+                          - N
+              example:
+                files:
+                - release_id: starlingx-27.03.0
+                  type: ga-iso
+                  reboot_required: Y
+                - release_id: starlingx-27.03.1
+                  type: patch
+                  reboot_required: N
+        '400':
+          description: Bad request - invalid major release
+        '500':
+          description: Internal server error
     post:
       summary: Upload software release files to the dc-vault
       description: |

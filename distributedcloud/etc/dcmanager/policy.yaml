@@ -194,3 +194,7 @@
 # Upload software release files to the dc-vault.
 # POST  /v1.0/software
 #"dc_api:software:upload": "rule:admin_or_configurator"
+
+# List the software release files of the dc-vault.
+# GET  /v1.0/software
+#"dc_api:software:get": "rule:reader_or_operator_or_configurator"

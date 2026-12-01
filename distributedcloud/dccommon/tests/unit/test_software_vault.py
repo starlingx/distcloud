@@ -93,3 +93,86 @@ class TestSoftwareVault(base.BaseTestCase):
         )
 
         self.assertEqual([PATCH_ENTRY], software_vault.read_index(MAJOR_RELEASE))
+
+    def test_get_major_releases(self):
+        for name in ("27.03", "26.10", "rel-27.03"):
+            os.makedirs(os.path.join(self.vault_dir, name))
+        # A file is not a major release directory
+        with open(os.path.join(self.vault_dir, "26.03"), "w") as f:
+            f.write("")
+
+        self.assertEqual(["26.10", "27.03"], software_vault.get_major_releases())
+
+    def test_is_major_release(self):
+        for value in ("27.03", "26.10"):
+            self.assertTrue(software_vault.is_major_release(value), value)
+        for value in (
+            "27.3",
+            "2027.03",
+            "27.03.1",
+            "27.03\n",
+            "\u0662\u0667.\u0660\u0663",
+            "",
+            None,
+            ["27.03"],
+        ):
+            self.assertFalse(software_vault.is_major_release(value), repr(value))
+
+    def test_list_entries_with_invalid_sw_version(self):
+        # An invalid sw_version in the index does not fail the list
+        bad = dict(PATCH_ENTRY, file="bad.patch", sw_version="27.03.\u00b2")
+        software_vault.write_index(MAJOR_RELEASE, [bad, PATCH_ENTRY])
+
+        self.assertEqual(2, len(software_vault.list_entries()))
+
+    def test_get_major_releases_without_vault(self):
+        shutil.rmtree(self.vault_dir)
+
+        self.assertEqual([], software_vault.get_major_releases())
+
+    def _entry(self, filename, sw_version):
+        return dict(
+            PATCH_ENTRY,
+            file=filename,
+            sw_version=sw_version,
+            release_id=f"starlingx-{sw_version}",
+        )
+
+    def test_list_entries(self):
+        patch_10 = self._entry("p10.patch", "27.03.10")
+        patch_2 = self._entry("p2.patch", "27.03.2")
+        old_patch = self._entry("old.patch", "26.10.1")
+        software_vault.write_index(MAJOR_RELEASE, [patch_10, ISO_ENTRY, patch_2])
+        software_vault.write_index("26.10", [old_patch])
+
+        # Sorted by sw_version as numbers, across the major releases
+        self.assertEqual(
+            [old_patch, ISO_ENTRY, patch_2, patch_10], software_vault.list_entries()
+        )
+        self.assertEqual(
+            [ISO_ENTRY, patch_2, patch_10], software_vault.list_entries(MAJOR_RELEASE)
+        )
+
+    def test_list_entries_of_prepatched_iso_and_patch(self):
+        # A prepatched ISO and its .patch file have the same sw_version: the
+        # ISO is listed first, even if the .patch file name sorts first
+        iso = dict(
+            ISO_ENTRY,
+            file="starlingx-27.03.1.iso",
+            sw_version="27.03.1",
+            type=software_vault.TYPE_PREPATCHED_ISO,
+        )
+        patch = dict(PATCH_ENTRY, file="27.03.1-insvc.patch")
+        software_vault.write_index(MAJOR_RELEASE, [patch, iso])
+
+        self.assertEqual([iso, patch], software_vault.list_entries())
+
+    def test_list_entries_without_release(self):
+        software_vault.write_index(MAJOR_RELEASE, [PATCH_ENTRY])
+
+        self.assertEqual([], software_vault.list_entries("26.10"))
+
+    def test_list_entries_without_vault(self):
+        shutil.rmtree(self.vault_dir)
+
+        self.assertEqual([], software_vault.list_entries())

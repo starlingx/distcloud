@@ -18,6 +18,12 @@ software_rules = [
         description="Upload software release files to the dc-vault.",
         operations=[{"method": "POST", "path": "/v1.0/software"}],
     ),
+    policy.DocumentedRuleDefault(
+        name=POLICY_ROOT % "get",
+        check_str="rule:" + base.READER_OR_OPERATOR_OR_CONFIGURATOR,
+        description="List the software release files of the dc-vault.",
+        operations=[{"method": "GET", "path": "/v1.0/software"}],
+    ),
 ]
 
 

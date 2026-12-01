@@ -44,6 +44,9 @@ TYPE_PREPATCHED_ISO = "prepatched-iso"
 TYPE_PATCH = "patch"
 ISO_TYPES = (TYPE_GA_ISO, TYPE_PREPATCHED_ISO)
 
+# A major release is YY.MM, with ASCII digits only
+MAJOR_RELEASE_PATTERN = re.compile(r"[0-9]{2}\.[0-9]{2}")
+
 
 def version_key(sw_version):
     """Get a sortable key of a software version.
@@ -60,6 +63,24 @@ def version_key(sw_version):
 def get_vault_dir(major_release):
     """Get the dc-vault directory of a major release (YY.MM)."""
     return os.path.join(consts.SOFTWARE_VAULT_DIR, major_release)
+
+
+def is_major_release(value):
+    """Check whether a value is a major release (YY.MM)."""
+    return isinstance(value, str) and bool(MAJOR_RELEASE_PATTERN.fullmatch(value))
+
+
+def get_major_releases():
+    """Get the major releases (YY.MM) that have a dc-vault directory."""
+    try:
+        names = os.listdir(consts.SOFTWARE_VAULT_DIR)
+    except FileNotFoundError:
+        return []
+    return sorted(
+        name
+        for name in names
+        if is_major_release(name) and os.path.isdir(get_vault_dir(name))
+    )
 
 
 def get_index_path(major_release):
@@ -117,3 +138,27 @@ def write_index(major_release, entries):
         with contextlib.suppress(FileNotFoundError):
             os.remove(tmp_path)
         raise
+
+
+def _sw_version_key(entry):
+    """Sort key of an index entry: its sw_version, then ISO first.
+
+    A prepatched ISO and its .patch file have the same sw_version, so the
+    ISO is listed first.
+    """
+    is_patch = entry["type"] not in ISO_TYPES
+    return version_key(entry["sw_version"]), is_patch
+
+
+def list_entries(major_release=None):
+    """List the index entries of the dc-vault, sorted by sw_version.
+
+    The indexes are only read, so the writers are not locked out: an index
+    is replaced atomically, so it is never read partially written.
+
+    :param major_release: major release (YY.MM) to list, or None for all
+    :return: list of dicts with the INDEX_FIELDS keys
+    """
+    major_releases = [major_release] if major_release else get_major_releases()
+    entries = [entry for release in major_releases for entry in read_index(release)]
+    return sorted(entries, key=_sw_version_key)

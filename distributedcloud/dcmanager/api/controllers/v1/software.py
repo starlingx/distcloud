@@ -16,6 +16,7 @@ import pecan
 from pecan import expose
 from pecan import request
 
+from dccommon import software_vault
 from dcmanager.api.controllers import restcomm
 from dcmanager.api.policies import software as software_policy
 from dcmanager.api import policy
@@ -29,6 +30,9 @@ LOG = logging.getLogger(__name__)
 LOCK_NAME = "SoftwareController"
 SCRATCH_DIR = "/scratch"
 LOCAL_FILES = "local_files"
+
+# The fields of a release file in the list response
+LIST_FIELDS = ("release_id", "type", "reboot_required")
 
 
 class SoftwareController(object):
@@ -110,6 +114,94 @@ class SoftwareController(object):
                 httpclient.INTERNAL_SERVER_ERROR,
                 _("Unable to upload the software release files: %s") % e,
             )
+
+    @staticmethod
+    def _list(release):
+        try:
+            return [
+                {field: entry[field] for field in LIST_FIELDS}
+                for entry in software_vault.list_entries(release)
+            ]
+        except Exception as e:
+            LOG.exception("Unable to list the software release files")
+            pecan.abort(
+                httpclient.INTERNAL_SERVER_ERROR,
+                _("Unable to list the software release files: %s") % e,
+            )
+
+    # The list is not locked out by the uploads, since it only reads the
+    # dc-vault indexes, which are replaced atomically
+    @index.when(method="GET", template="json")
+    def get(self, release=None):
+        """List the software release files of the dc-vault.
+
+        :param release: major release (YY.MM) to list, or None for all
+        ---
+        get:
+          summary: List the software release files of the dc-vault
+          description: |
+            List the ISO/SIG and .patch files of the dc-vault, from the
+            dc-vault index of each major release, sorted by sw_version.
+            The release files are not opened.
+          operationId: listSoftware
+          tags:
+          - software
+          parameters:
+          - name: release
+            in: query
+            description: Major release (YY.MM) to list. All by default.
+            required: false
+            schema:
+              type: string
+            example: "27.03"
+          responses:
+            200:
+              description: Files listed successfully
+              content:
+                application/json:
+                  schema:
+                    type: object
+                    properties:
+                      files:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            release_id:
+                              type: string
+                            type:
+                              type: string
+                              enum: [ga-iso, prepatched-iso, patch]
+                            reboot_required:
+                              type: string
+                              enum: [Y, N]
+                  example:
+                    files:
+                    - release_id: starlingx-27.03.0
+                      type: ga-iso
+                      reboot_required: Y
+                    - release_id: starlingx-27.03.1
+                      type: patch
+                      reboot_required: N
+            400:
+              description: Bad request - invalid major release
+            500:
+              description: Internal server error
+        """
+        policy.authorize(
+            software_policy.POLICY_ROOT % "get",
+            {},
+            restcomm.extract_credentials_for_policy(),
+        )
+        if release is not None and not isinstance(release, str):
+            # A repeated query parameter is given as a list
+            pecan.abort(httpclient.BAD_REQUEST, _("Only one release can be given"))
+        if release is not None and not software_vault.is_major_release(release):
+            pecan.abort(
+                httpclient.BAD_REQUEST,
+                _("Invalid release %s, expected a major release (YY.MM)") % release,
+            )
+        return {"files": self._list(release)}
 
     # The uploads are serialized, since they update the dc-vault index
     @index.when(method="POST", template="json")
