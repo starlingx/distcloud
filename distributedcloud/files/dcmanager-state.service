@@ -1,0 +1,18 @@
+[Unit]
+Description=DC Manager State Service
+# No After=: SM starts it after dcmanager-manager.
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/dcmanager-state --config-file /etc/dcmanager/dcmanager.conf
+# SM owns restart and recovery.
+Restart=no
+# Below SM's 20s disable timeout.
+TimeoutStopSec=15
+# Discard stdout (duplicates the log lines); stderr stays in the journal.
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
