@@ -2612,9 +2612,19 @@ paths:
 
         Rules:
         - An ISO is uploaded with its .sig file.
-        - A GA ISO or a .patch file can be uploaded on its own.
+        - A GA ISO can be uploaded on its own.
         - A prepatched ISO requires the .patch file of the same
           release, in the same upload or already in the dc-vault.
+        - A .patch file requires an ISO of its major release, in the
+          same upload or already in the dc-vault. When a .patch file
+          has a higher release than the current ISO, the prepatched
+          ISO of the highest .patch file must be included in the same
+          upload. An uploaded ISO is rejected if its release is lower
+          than a .patch file already in the dc-vault.
+        - When uploading files for the same major release as the
+          system controller, the uploaded release cannot be higher
+          than the highest release deployed (or deployed-partial) on
+          the system controller.
         - An uploaded ISO replaces the earlier ISO of its major
           release.
 

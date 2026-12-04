@@ -14,9 +14,16 @@ dccommon.software_vault).
 
 Rules:
 - An ISO is uploaded together with its .sig file, with the same base name.
-- A GA ISO or a .patch file can be uploaded on its own.
+- A GA ISO can be uploaded on its own.
 - A prepatched ISO needs the .patch file of the same release, either in
   the same upload or already in the dc-vault.
+- A .patch file needs an ISO of its major release, and a .patch file of a
+  release higher than that ISO needs its prepatched ISO in the same upload.
+  An ISO lower than a .patch file in the dc-vault is rejected. The subcloud
+  install uses the ISO in the dc-vault, so the ISO is always at the highest
+  release of its major release.
+- A release of the major release of the system controller cannot be
+  higher than the release deployed on the system controller.
 - An uploaded ISO replaces the earlier ISO of its major release, so the
   dc-vault holds only one ISO per major release and all the .patch files.
 """
@@ -29,8 +36,10 @@ import shutil
 
 from oslo_log import log as logging
 from software_client import release_file
+import tsconfig.tsconfig as tsc
 
 from dccommon import consts as dccommon_consts
+from dccommon.drivers.openstack import software_v1
 from dccommon import software_vault
 from dcmanager.common import exceptions
 from dcmanager.common import utils
@@ -187,6 +196,102 @@ def _is_patch_of(entry, release_id):
     )
 
 
+def _is_higher(entry, other):
+    """Check if the release of an index entry is higher than another one."""
+    return software_vault.version_key(entry["sw_version"]) > software_vault.version_key(
+        other["sw_version"]
+    )
+
+
+def _check_system_controller_release(entries_by_major):
+    """Check the release of the system controller major release.
+
+    A release of the major release of the system controller cannot be
+    higher than the release deployed on the system controller, so the
+    subclouds are never prestaged or installed above it. A deployed-partial
+    release is also considered deployed.
+
+    :param entries_by_major: dict with the major release as key and the list
+        of index entries of the uploaded files as value
+    """
+    entries = entries_by_major.get(tsc.SW_VERSION)
+    if not entries:
+        return
+
+    deployed = [
+        release
+        for release in utils._get_system_controller_software_list()
+        if release.get("state") in (software_v1.DEPLOYED, software_v1.DEPLOYED_PARTIAL)
+        and utils.get_major_release(release.get("sw_version", "")) == tsc.SW_VERSION
+    ]
+    highest = max(
+        deployed,
+        key=lambda release: software_vault.version_key(release["sw_version"]),
+        default=None,
+    )
+    for entry in entries:
+        if highest is None or _is_higher(entry, highest):
+            deployed_release = highest["release_id"] if highest else "none"
+            _fail(
+                f"{entry['file']}: release {entry['release_id']} is higher than "
+                "the release deployed on the system controller "
+                f"({deployed_release}). Deploy it on the system controller "
+                "first"
+            )
+
+
+def _check_iso_release(major_release, new_entries, current_entries, new_isos):
+    """Check that the ISO is at the highest release of the .patch files.
+
+    The subcloud install uses the ISO in the dc-vault, so a .patch file of a
+    release higher than the ISO must be uploaded with its prepatched ISO,
+    and an ISO lower than a .patch file in the dc-vault is rejected.
+
+    :param major_release: major release (YY.MM)
+    :param new_entries: index entries of the uploaded ISO and .patch files
+    :param current_entries: current index entries of the major release
+    :param new_isos: index entries of the uploaded ISOs (at most one)
+    """
+    vault_dir = software_vault.get_vault_dir(major_release)
+    stored = [
+        entry
+        for entry in current_entries
+        if os.path.isfile(os.path.join(vault_dir, entry["file"]))
+    ]
+    if new_isos:
+        iso = new_isos[0]
+    else:
+        iso = next((e for e in stored if e["type"] in software_vault.ISO_TYPES), None)
+
+    new_patches = [e for e in new_entries if e["type"] == software_vault.TYPE_PATCH]
+    for entry in new_patches:
+        if iso is None:
+            _fail(
+                f"The .patch file {entry['file']} requires an ISO of release "
+                f"{major_release}. Upload it together with its prepatched ISO"
+            )
+        if _is_higher(entry, iso):
+            _fail(
+                f"The .patch file {entry['file']} ({entry['release_id']}) is "
+                f"higher than the {major_release} ISO {iso['file']} "
+                f"({iso['release_id']}). Upload it together with its "
+                "prepatched ISO"
+            )
+
+    if not new_isos:
+        return
+    for entry in stored:
+        if entry["type"] != software_vault.TYPE_PATCH:
+            continue
+        if _is_higher(entry, iso):
+            _fail(
+                f"The ISO {iso['file']} ({iso['release_id']}) is lower than the "
+                f".patch file {entry['file']} ({entry['release_id']}) in the "
+                f"dc-vault. Upload the prepatched ISO of the highest release "
+                "instead"
+            )
+
+
 def _plan_major_release(major_release, new_entries, current_entries):
     """Validate the upload of a major release and get the entries it replaces.
 
@@ -199,6 +304,10 @@ def _plan_major_release(major_release, new_entries, current_entries):
     - Only one ISO of the major release can be uploaded at once.
     - A prepatched ISO requires the .patch file of the same release, in the
       same upload or already in the dc-vault.
+    - A .patch file requires an ISO of the major release, in the same upload
+      or already in the dc-vault, and a .patch file of a release higher than
+      that ISO requires its prepatched ISO in the same upload.
+    - An ISO cannot be lower than a .patch file in the dc-vault.
 
     A current entry is replaced when:
     - an ISO is uploaded and the entry is an ISO (GA or prepatched), so the
@@ -242,6 +351,10 @@ def _plan_major_release(major_release, new_entries, current_entries):
                 f"The prepatched ISO {iso['file']} requires the .patch file of "
                 f"{iso['release_id']}"
             )
+
+    # The ISO of the major release must be at the highest release of its
+    # .patch files, since the subcloud install uses the ISO in the dc-vault
+    _check_iso_release(major_release, new_entries, current_entries, new_isos)
 
     # Get the current entries replaced by the upload
     new_filenames = _files_of_entries(new_entries)
@@ -457,6 +570,7 @@ def upload_release_files(files, move=False):
         [files[name] for name in filenames if _extension(name) != SIG_EXTENSION]
     )
     entries_by_major = build_index_entries(filenames, release_info)
+    _check_system_controller_release(entries_by_major)
     # Validate the whole upload and check the disk space before changing
     # anything, so an upload with several major releases is not left half
     # done if one of them fails

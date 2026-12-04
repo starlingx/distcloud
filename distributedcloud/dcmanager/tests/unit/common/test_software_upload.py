@@ -27,8 +27,15 @@ RELEASES = {
     "p1.patch": ("starlingx-27.03.1", "27.03.1", None),
     "p2.patch": ("starlingx-27.03.2", "27.03.2", None),
     "p2-renamed.patch": ("starlingx-27.03.2", "27.03.2", None),
+    "p3.patch": ("starlingx-27.03.3", "27.03.3", None),
     "other-major.patch": ("starlingx-26.10.1", "26.10.1", None),
+    "other-prepatched.iso": ("starlingx-26.10.1", "26.10.1", True),
+    "other-p2.patch": ("starlingx-26.10.2", "26.10.2", None),
+    "other-prepatched-p2.iso": ("starlingx-26.10.2", "26.10.2", True),
 }
+
+# Prepatched ISO with its .patch file, uploaded first by most of the tests
+BASE_FILES = ("prepatched.iso", "prepatched.sig", "p2.patch")
 
 
 class TestSoftwareUpload(DCManagerTestCase):
@@ -51,6 +58,29 @@ class TestSoftwareUpload(DCManagerTestCase):
             software_upload.release_file, "get_release_info_list"
         )
         self.mock_get_release_info_list.side_effect = self._fake_release_info
+
+        # The system controller runs 27.03, with a release above the test
+        # files deployed
+        mock_sw_version = mock.patch.object(
+            software_upload.tsc, "SW_VERSION", MAJOR_RELEASE
+        )
+        mock_sw_version.start()
+        self.addCleanup(mock_sw_version.stop)
+        self.mock_sc_software_list = self._mock_object(
+            software_upload.utils, "_get_system_controller_software_list"
+        )
+        self.mock_sc_software_list.return_value = [
+            self._sc_release("starlingx-27.03.0", "deployed"),
+            self._sc_release("starlingx-27.03.9", "deployed"),
+        ]
+
+    @staticmethod
+    def _sc_release(release_id, state):
+        return {
+            "release_id": release_id,
+            "sw_version": release_id.split("-")[-1],
+            "state": state,
+        }
 
     @staticmethod
     def _fake_release_info(paths):
@@ -127,57 +157,10 @@ class TestSoftwareUpload(DCManagerTestCase):
             [os.path.join(self.src_dir, "ga.iso")]
         )
 
-    def test_upload_patch(self):
+    def test_upload_patch_lower_than_iso(self):
+        self._upload(*BASE_FILES)
+
         self._upload("p1.patch")
-
-        self._assert_vault(["p1.patch"])
-        self._assert_index([("p1.patch", "patch", "-")])
-
-    def test_upload_prepatched_iso_with_patch(self):
-        self._upload("prepatched.iso", "prepatched.sig", "p2.patch")
-
-        self._assert_vault(["prepatched.iso", "prepatched.sig", "p2.patch"])
-        self._assert_index(
-            [
-                ("prepatched.iso", "prepatched-iso", "prepatched.sig"),
-                ("p2.patch", "patch", "-"),
-            ]
-        )
-
-    def test_upload_prepatched_iso_with_patch_in_vault(self):
-        self._upload("p2.patch")
-
-        self._upload("prepatched.iso", "prepatched.sig")
-
-        self._assert_index(
-            [
-                ("prepatched.iso", "prepatched-iso", "prepatched.sig"),
-                ("p2.patch", "patch", "-"),
-            ]
-        )
-
-    def test_upload_prepatched_iso_without_patch_fails(self):
-        self._upload("p1.patch")
-
-        self._assert_upload_fails(
-            "requires the .patch file of starlingx-27.03.2",
-            "prepatched.iso",
-            "prepatched.sig",
-        )
-        self._assert_vault(["p1.patch"])
-
-    def test_rejected_upload_does_not_create_release_dir(self):
-        self._assert_upload_fails(
-            "requires the .patch file of starlingx-27.03.2",
-            "prepatched.iso",
-            "prepatched.sig",
-        )
-        self.assertFalse(os.path.exists(self.release_dir))
-
-    def test_upload_prepatched_iso_replaces_ga_iso(self):
-        self._upload("ga.iso", "ga.sig", "p1.patch")
-
-        self._upload("prepatched.iso", "prepatched.sig", "p2.patch")
 
         self._assert_vault(["prepatched.iso", "prepatched.sig", "p1.patch", "p2.patch"])
         self._assert_index(
@@ -188,20 +171,210 @@ class TestSoftwareUpload(DCManagerTestCase):
             ]
         )
 
-    def test_upload_ga_iso_replaces_iso(self):
-        self._upload("prepatched.iso", "prepatched.sig", "p2.patch")
+    def test_upload_prepatched_iso_with_patch(self):
+        self._upload(*BASE_FILES)
 
+        self._assert_vault(["prepatched.iso", "prepatched.sig", "p2.patch"])
+        self._assert_index(
+            [
+                ("prepatched.iso", "prepatched-iso", "prepatched.sig"),
+                ("p2.patch", "patch", "-"),
+            ]
+        )
+
+    def test_upload_prepatched_iso_with_patch_in_vault(self):
+        self._upload(*BASE_FILES)
+
+        # The prepatched ISO is uploaded again, with its .patch file already
+        # in the dc-vault
+        self._upload("prepatched.iso", "prepatched.sig")
+
+        self._assert_index(
+            [
+                ("prepatched.iso", "prepatched-iso", "prepatched.sig"),
+                ("p2.patch", "patch", "-"),
+            ]
+        )
+
+    def test_upload_prepatched_iso_without_patch_fails(self):
         self._upload("ga.iso", "ga.sig")
 
-        self._assert_vault(["ga.iso", "ga.sig", "p2.patch"])
+        self._assert_upload_fails(
+            "requires the .patch file of starlingx-27.03.2",
+            "prepatched.iso",
+            "prepatched.sig",
+        )
+        self._assert_vault(["ga.iso", "ga.sig"])
+
+    def test_rejected_upload_does_not_create_release_dir(self):
+        self._assert_upload_fails(
+            "requires the .patch file of starlingx-27.03.2",
+            "prepatched.iso",
+            "prepatched.sig",
+        )
+        self.assertFalse(os.path.exists(self.release_dir))
+
+    def test_upload_prepatched_iso_replaces_ga_iso(self):
+        self._upload("ga.iso", "ga.sig")
+
+        self._upload("prepatched.iso", "prepatched.sig", "p1.patch", "p2.patch")
+
+        self._assert_vault(["prepatched.iso", "prepatched.sig", "p1.patch", "p2.patch"])
+        self._assert_index(
+            [
+                ("prepatched.iso", "prepatched-iso", "prepatched.sig"),
+                ("p1.patch", "patch", "-"),
+                ("p2.patch", "patch", "-"),
+            ]
+        )
+
+    def test_upload_patch_without_iso_fails(self):
+        self._assert_upload_fails(
+            "The .patch file p1.patch requires an ISO of release 27.03",
+            "p1.patch",
+        )
+        self.assertFalse(os.path.exists(self.release_dir))
+
+    def test_upload_patch_higher_than_iso_fails(self):
+        self._upload("ga.iso", "ga.sig")
+
+        self._assert_upload_fails(
+            "The .patch file p1.patch (starlingx-27.03.1) is higher than the "
+            "27.03 ISO ga.iso (starlingx-27.03.0). Upload it together with its "
+            "prepatched ISO",
+            "p1.patch",
+        )
+        self._assert_vault(["ga.iso", "ga.sig"])
+
+    def test_upload_ga_iso_with_higher_patch_fails(self):
+        self._assert_upload_fails(
+            "The .patch file p1.patch (starlingx-27.03.1) is higher than the "
+            "27.03 ISO ga.iso",
+            "ga.iso",
+            "ga.sig",
+            "p1.patch",
+        )
+        self.assertFalse(os.path.exists(self.release_dir))
+
+    def test_upload_prepatched_iso_with_higher_patch_fails(self):
+        self._assert_upload_fails(
+            "The .patch file p3.patch (starlingx-27.03.3) is higher than the "
+            "27.03 ISO prepatched.iso",
+            "prepatched.iso",
+            "prepatched.sig",
+            "p2.patch",
+            "p3.patch",
+        )
+        self.assertFalse(os.path.exists(self.release_dir))
+
+    def test_upload_prepatched_iso_with_several_patches(self):
+        # The highest patch is the release of the prepatched ISO
+        self._upload(*BASE_FILES, "p1.patch")
+        self._assert_vault(["prepatched.iso", "prepatched.sig", "p1.patch", "p2.patch"])
+
+    def test_upload_several_patches_with_one_higher_than_iso_fails(self):
+        self._upload(*BASE_FILES)
+        self._assert_upload_fails(
+            "The .patch file p3.patch (starlingx-27.03.3) is higher than the "
+            "27.03 ISO prepatched.iso",
+            "p1.patch",
+            "p3.patch",
+        )
+        # The lower patch is not stored either
+        self._assert_vault(BASE_FILES)
+
+    def test_upload_iso_lower_than_patch_in_vault_fails(self):
+        self._upload(*BASE_FILES)
+
+        self._assert_upload_fails(
+            "The ISO ga.iso (starlingx-27.03.0) is lower than the .patch file "
+            "p2.patch (starlingx-27.03.2) in the dc-vault",
+            "ga.iso",
+            "ga.sig",
+        )
+        self._assert_vault(["prepatched.iso", "prepatched.sig", "p2.patch"])
 
     def test_upload_patch_replaces_same_release(self):
-        self._upload("p2.patch")
+        self._upload(*BASE_FILES)
 
         self._upload("p2-renamed.patch")
 
-        self._assert_vault(["p2-renamed.patch"])
-        self._assert_index([("p2-renamed.patch", "patch", "-")])
+        self._assert_vault(["prepatched.iso", "prepatched.sig", "p2-renamed.patch"])
+        self._assert_index(
+            [
+                ("prepatched.iso", "prepatched-iso", "prepatched.sig"),
+                ("p2-renamed.patch", "patch", "-"),
+            ]
+        )
+
+    def test_upload_release_higher_than_system_controller_fails(self):
+        self.mock_sc_software_list.return_value = [
+            self._sc_release("starlingx-27.03.0", "deployed"),
+            self._sc_release("starlingx-27.03.1", "deployed"),
+            self._sc_release("starlingx-27.03.2", "available"),
+        ]
+
+        self._assert_upload_fails(
+            "prepatched.iso: release starlingx-27.03.2 is higher than the "
+            "release deployed on the system controller (starlingx-27.03.1). "
+            "Deploy it on the system controller first",
+            *BASE_FILES,
+        )
+        self.assertFalse(os.path.exists(self.release_dir))
+
+    def test_upload_release_deployed_partial_on_system_controller(self):
+        self.mock_sc_software_list.return_value = [
+            self._sc_release("starlingx-27.03.0", "deployed"),
+            self._sc_release("starlingx-27.03.2", "deployed-partial"),
+        ]
+
+        self._upload(*BASE_FILES)
+
+        self._assert_vault(["prepatched.iso", "prepatched.sig", "p2.patch"])
+
+    def test_upload_without_release_deployed_on_system_controller_fails(self):
+        self.mock_sc_software_list.return_value = []
+
+        self._assert_upload_fails(
+            "release starlingx-27.03.0 is higher than the release deployed on "
+            "the system controller (none)",
+            "ga.iso",
+            "ga.sig",
+        )
+
+    def test_upload_other_major_release_is_not_checked(self):
+        # The system controller release only applies to its major release
+        self.mock_sc_software_list.return_value = [
+            self._sc_release("starlingx-27.03.0", "deployed"),
+        ]
+
+        self._upload(
+            "other-prepatched.iso", "other-prepatched.sig", "other-major.patch"
+        )
+
+        self._assert_vault(
+            ["other-prepatched.iso", "other-prepatched.sig", "other-major.patch"],
+            "26.10",
+        )
+        self.mock_sc_software_list.assert_not_called()
+
+    def test_upload_other_major_release_lower_patch(self):
+        # A lower patch of another major release is stored when its higher
+        # prepatched ISO and patch are in the dc-vault
+        self._upload(
+            "other-prepatched-p2.iso", "other-prepatched-p2.sig", "other-p2.patch"
+        )
+        self._upload("other-major.patch")
+        self._assert_vault(
+            [
+                "other-prepatched-p2.iso",
+                "other-prepatched-p2.sig",
+                "other-major.patch",
+                "other-p2.patch",
+            ],
+            "26.10",
+        )
+        self.mock_sc_software_list.assert_not_called()
 
     def test_upload_same_file_again(self):
         self._upload("ga.iso", "ga.sig")
@@ -217,18 +390,27 @@ class TestSoftwareUpload(DCManagerTestCase):
         self._assert_index([("legacy.iso", "ga-iso", "legacy.sig")], "26.03")
 
     def test_upload_files_of_two_major_releases(self):
-        self._upload("p1.patch", "other-major.patch")
+        self._upload(
+            *BASE_FILES,
+            "other-prepatched.iso",
+            "other-prepatched.sig",
+            "other-major.patch",
+        )
 
-        self._assert_vault(["p1.patch"])
-        self._assert_vault(["other-major.patch"], "26.10")
+        self._assert_vault(["prepatched.iso", "prepatched.sig", "p2.patch"])
+        self._assert_vault(
+            ["other-prepatched.iso", "other-prepatched.sig", "other-major.patch"],
+            "26.10",
+        )
 
     def test_upload_with_move(self):
+        self._upload(*BASE_FILES)
         files = self._create_files("p1.patch")
 
         software_upload.upload_release_files(files, move=True)
 
         self.assertFalse(os.path.exists(files["p1.patch"]))
-        self._assert_vault(["p1.patch"])
+        self._assert_vault(["prepatched.iso", "prepatched.sig", "p1.patch", "p2.patch"])
 
     def test_upload_two_isos_of_the_same_major_release_fails(self):
         self._assert_upload_fails(
@@ -254,7 +436,7 @@ class TestSoftwareUpload(DCManagerTestCase):
 
     def test_upload_unreadable_release_fails(self):
         self._assert_upload_fails(
-            "unknown.patch: Invalid release file", "p1.patch", "unknown.patch"
+            "unknown.patch: Invalid release file", "ga.iso", "ga.sig", "unknown.patch"
         )
         self.assertFalse(os.path.exists(self.release_dir))
 
@@ -268,7 +450,9 @@ class TestSoftwareUpload(DCManagerTestCase):
     def test_upload_without_disk_space_fails(self, mock_disk_usage):
         mock_disk_usage.return_value = mock.Mock(free=0)
 
-        self.assertRaises(exceptions.InsufficientVaultSpace, self._upload, "p1.patch")
+        self.assertRaises(
+            exceptions.InsufficientVaultSpace, self._upload, "ga.iso", "ga.sig"
+        )
         self.assertFalse(os.path.exists(self.release_dir))
 
     def _mock_no_disk_space(self):
@@ -290,37 +474,33 @@ class TestSoftwareUpload(DCManagerTestCase):
         self._assert_index([("ga.iso", "ga-iso", "ga.sig")])
 
     def test_upload_same_name_requires_space_for_new_file(self):
-        self._upload("p1.patch")
+        self._upload(*BASE_FILES, "p1.patch")
         # It would only fit if the existing file with the same name was
         # counted as freed space
         self._mock_no_disk_space()
 
         self.assertRaises(exceptions.InsufficientVaultSpace, self._upload, "p1.patch")
-        self._assert_vault(["p1.patch"])
+        self._assert_vault(["prepatched.iso", "prepatched.sig", "p1.patch", "p2.patch"])
 
     def test_upload_without_space_when_storing_fails(self):
-        self._upload("p1.patch")
+        self._upload(*BASE_FILES)
         mock_copyfile = self._mock_object(shutil, "copyfile")
         mock_copyfile.side_effect = OSError(errno.ENOSPC, "No space left")
 
-        self.assertRaises(
-            exceptions.InsufficientVaultSpace, self._upload, "p2-renamed.patch"
-        )
+        self.assertRaises(exceptions.InsufficientVaultSpace, self._upload, "p1.patch")
         # No temporary file is left
-        self._assert_vault(["p1.patch"])
+        self._assert_vault(BASE_FILES)
 
     def test_index_does_not_list_removed_files_when_storing_fails(self):
-        self._upload("ga.iso", "ga.sig", "p1.patch")
+        self._upload("ga.iso", "ga.sig")
         mock_copyfile = self._mock_object(shutil, "copyfile")
         mock_copyfile.side_effect = OSError(errno.EIO, "I/O error")
 
-        self.assertRaises(
-            OSError, self._upload, "prepatched.iso", "prepatched.sig", "p2.patch"
-        )
+        self.assertRaises(OSError, self._upload, *BASE_FILES)
         # The GA ISO was removed to free the disk space, so it is not in the
         # index anymore
-        self._assert_vault(["p1.patch"])
-        self._assert_index([("p1.patch", "patch", "-")])
+        self._assert_vault([])
+        self._assert_index([])
 
     def test_upload_file_name_with_space_fails(self):
         # The dc-vault index separates its fields with spaces
@@ -353,10 +533,10 @@ class TestSoftwareUpload(DCManagerTestCase):
         with mock.patch.object(
             software_upload, "_check_disk_space", side_effect=check_disk_space
         ):
-            self._upload("p1.patch")
+            self._upload(*BASE_FILES)
 
         self.assertTrue(os.path.exists(other))
-        self._assert_vault(["p1.patch"])
+        self._assert_vault(BASE_FILES)
 
     def test_upload_temporary_file_is_not_a_load_image(self):
         # While a file is stored, its temporary name must not end in .iso or
