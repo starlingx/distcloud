@@ -22,6 +22,7 @@ of an ISO, or "-" for a .patch file.
 
 import contextlib
 import os
+import re
 import tempfile
 
 from oslo_log import log as logging
@@ -38,6 +39,18 @@ TYPE_GA_ISO = "ga-iso"
 TYPE_PREPATCHED_ISO = "prepatched-iso"
 TYPE_PATCH = "patch"
 ISO_TYPES = (TYPE_GA_ISO, TYPE_PREPATCHED_ISO)
+
+
+def version_key(sw_version):
+    """Get a sortable key of a software version.
+
+    The versions are compared by their numeric parts, so 27.03.10 is
+    higher than 27.03.9.
+
+    :param sw_version: software version, e.g. 26.10.100
+    :return: tuple of ints, e.g. (26, 10, 100)
+    """
+    return tuple(int(part) for part in re.findall(r"\d+", sw_version))
 
 
 def get_vault_dir(major_release):
