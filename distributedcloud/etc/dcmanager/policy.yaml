@@ -198,3 +198,7 @@
 # List the software release files of the dc-vault.
 # GET  /v1.0/software
 #"dc_api:software:get": "rule:reader_or_operator_or_configurator"
+
+# Delete a major release from the dc-vault.
+# DELETE  /v1.0/software/{release}
+#"dc_api:software:delete": "rule:admin_or_configurator"

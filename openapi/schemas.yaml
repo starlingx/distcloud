@@ -194,6 +194,28 @@ components:
     release:
       description: The subcloud software version.
       type: string
+    software_files:
+      description: |
+        The ISO/SIG and .patch files of the dc-vault, with the fields of
+        the dc-vault index of their major release.
+      type: array
+      items:
+        type: object
+        properties:
+          file:
+            type: string
+          release_id:
+            type: string
+          sw_version:
+            type: string
+          type:
+            type: string
+            enum: [ga-iso, prepatched-iso, patch]
+          sig:
+            type: string
+          reboot_required:
+            type: string
+            enum: [Y, N]
     software_version:
       description: The software version for the subcloud.
       type: string

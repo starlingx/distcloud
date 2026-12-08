@@ -2726,29 +2726,7 @@ paths:
                 type: object
                 properties:
                   files:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        file:
-                          type: string
-                        release_id:
-                          type: string
-                        sw_version:
-                          type: string
-                        type:
-                          type: string
-                          enum:
-                          - ga-iso
-                          - prepatched-iso
-                          - patch
-                        sig:
-                          type: string
-                        reboot_required:
-                          type: string
-                          enum:
-                          - Y
-                          - N
+                    $ref: '#/components/schemas/software_files'
               example:
                 files:
                 - file: starlingx-27.03.1.patch
@@ -2761,6 +2739,55 @@ paths:
           description: Bad request - invalid files or upload rules
         '507':
           description: Insufficient disk space
+        '500':
+          description: Internal server error
+  /v1.0/software/{release}:
+    delete:
+      summary: Delete a major release from the dc-vault
+      description: |
+        Delete all the ISO/SIG and .patch files of a major release
+        from /opt/dc-vault/software/<YY.MM>/, with its dc-vault index
+        and directory. Only a whole major release can be deleted.
+        A major release run by subclouds, or prestaged by a prestage
+        strategy or a sw-deploy strategy with prestage that is not
+        finished, is rejected.
+      operationId: deleteSoftware
+      tags:
+      - software
+      parameters:
+      - name: release
+        in: path
+        description: Major release (YY.MM) to delete
+        required: true
+        schema:
+          type: string
+        example: '26.03'
+      responses:
+        '200':
+          description: Major release deleted successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  files:
+                    $ref: '#/components/schemas/software_files'
+              example:
+                files:
+                - file: starlingx-26.03.0.iso
+                  release_id: starlingx-26.03.0
+                  sw_version: 26.03.0
+                  type: ga-iso
+                  sig: starlingx-26.03.0.sig
+                  reboot_required: Y
+        '400':
+          description: Bad request - invalid major release
+        '404':
+          description: Major release not found in the dc-vault
+        '409':
+          description: Release cannot be deleted because it is in use by one or
+            more
+            subclouds or by an active prestage strategy
         '500':
           description: Internal server error
 tags:
@@ -3025,6 +3052,33 @@ components:
     release:
       description: The subcloud software version.
       type: string
+    software_files:
+      description: |
+        The ISO/SIG and .patch files of the dc-vault, with the fields of
+        the dc-vault index of their major release.
+      type: array
+      items:
+        type: object
+        properties:
+          file:
+            type: string
+          release_id:
+            type: string
+          sw_version:
+            type: string
+          type:
+            type: string
+            enum:
+            - ga-iso
+            - prepatched-iso
+            - patch
+          sig:
+            type: string
+          reboot_required:
+            type: string
+            enum:
+            - Y
+            - N
     software_version:
       description: The software version for the subcloud.
       type: string

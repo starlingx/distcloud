@@ -1,5 +1,5 @@
 # Copyright (c) 2015 Ericsson AB
-# Copyright (c) 2017-2025 Wind River Systems, Inc.
+# Copyright (c) 2017-2026 Wind River Systems, Inc.
 # All Rights Reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License"); you may
@@ -24,6 +24,8 @@ from dcmanager.common import config
 from dcmanager.common import consts
 from dcmanager.common import exceptions
 from dcmanager.db import api as db_api
+from dcmanager.db.sqlalchemy import api as sqlalchemy_api
+from dcmanager.db.sqlalchemy import models
 from dcmanager.tests import base
 from dcmanager.tests import utils
 
@@ -181,6 +183,44 @@ class DBAPISubcloudTest(base.DCManagerTestCase):
         self.assertEqual(2, new_subclouds[1].id)
         self.assertEqual(name3, new_subclouds[2].name)
         self.assertEqual(3, new_subclouds[2].id)
+
+    def test_subcloud_count_by_software_version(self):
+        for number, software_version in enumerate(
+            ("26.03", "27.03", "26.03", "26.03"), start=1
+        ):
+            self.create_subcloud_static(
+                self.ctx,
+                name=f"subcloud{number}",
+                region_name=f"region{number}",
+                software_version=software_version,
+            )
+
+        self.assertEqual(
+            3, db_api.subcloud_count_by_software_version(self.ctx, "26.03")
+        )
+        self.assertEqual(
+            1, db_api.subcloud_count_by_software_version(self.ctx, "27.03")
+        )
+        self.assertEqual(
+            0, db_api.subcloud_count_by_software_version(self.ctx, "26.10")
+        )
+
+    def test_subcloud_count_by_software_version_skips_deleted(self):
+        for number in (1, 2):
+            self.create_subcloud_static(
+                self.ctx,
+                name=f"subcloud{number}",
+                region_name=f"region{number}",
+                software_version="26.03",
+            )
+        with sqlalchemy_api.write_session() as session:
+            session.query(models.Subcloud).filter_by(name="subcloud1").update(
+                {"deleted": 1}
+            )
+
+        self.assertEqual(
+            1, db_api.subcloud_count_by_software_version(self.ctx, "26.03")
+        )
 
     def test_update_subcloud(self):
         fake_subcloud = utils.create_subcloud_dict(base.SUBCLOUD_SAMPLE_DATA_0)

@@ -8,12 +8,15 @@ import http.client
 import os
 import shutil
 import tempfile
+import threading
 
 import mock
+from oslo_concurrency import lockutils
 
 from dccommon import software_vault
 from dcmanager.api.controllers.v1 import software
 from dcmanager.common import exceptions
+from dcmanager.common import software_delete
 from dcmanager.common import software_upload
 from dcmanager.tests.unit.api.test_root_controller import DCManagerApiTest
 
@@ -270,3 +273,221 @@ class TestSoftwareGet(BaseTestSoftwareController):
             http.client.INTERNAL_SERVER_ERROR,
             "Unable to list the software release files: fake error",
         )
+
+
+class TestSoftwareDelete(BaseTestSoftwareController):
+    """Test class for delete requests"""
+
+    def setUp(self):
+        super().setUp()
+
+        self.method = self.app.delete
+        self.url = f"{self.url}/26.03"
+        self.mock_delete = self._mock_object(software_delete, "delete_major_release")
+        self.mock_delete.return_value = [FAKE_ENTRY]
+
+    def test_delete_succeeds(self):
+        """Test delete succeeds with a major release"""
+        response = self._send_request()
+
+        self._assert_response(response)
+        self.assertEqual({"files": [FAKE_ENTRY]}, response.json)
+        self.mock_delete.assert_called_once_with(mock.ANY, "26.03")
+
+    def test_delete_fails_without_release(self):
+        """Test delete fails without a major release"""
+        self.url = "/v1.0/software"
+
+        response = self._send_request()
+
+        self._assert_pecan_and_response(
+            response, http.client.BAD_REQUEST, "A major release is required"
+        )
+        self.mock_delete.assert_not_called()
+
+    def test_delete_fails_with_invalid_release(self):
+        """Test delete fails with a value that is not a major release"""
+        for count, release in enumerate(
+            ("26.03.1", "26.3", "starlingx-26.03.0"), start=1
+        ):
+            self.url = f"/v1.0/software/{release}"
+
+            response = self._send_request()
+
+            self._assert_pecan_and_response(
+                response,
+                http.client.BAD_REQUEST,
+                f"Invalid release {release}, expected a major release (YY.MM)",
+                call_count=count,
+            )
+        self.mock_delete.assert_not_called()
+
+    def test_delete_fails_with_unknown_release(self):
+        """Test delete fails with a major release that is not in the dc-vault"""
+        self.mock_delete.side_effect = exceptions.SoftwareReleaseNotFound(
+            release="26.03"
+        )
+
+        response = self._send_request()
+
+        self._assert_pecan_and_response(
+            response,
+            http.client.NOT_FOUND,
+            "Release 26.03 not found in the dc-vault",
+        )
+
+    def test_delete_fails_with_release_in_use(self):
+        """Test delete fails with a major release run by subclouds"""
+        self.mock_delete.side_effect = exceptions.SoftwareReleaseInUse(
+            release="26.03", count=2
+        )
+
+        response = self._send_request()
+
+        self._assert_pecan_and_response(
+            response,
+            http.client.CONFLICT,
+            "Cannot delete release 26.03, it is used by 2 subcloud(s)",
+        )
+
+    def test_delete_fails_with_release_used_by_strategy(self):
+        """Test delete fails with a major release prestaged by a strategy"""
+        self.mock_delete.side_effect = exceptions.SoftwareReleaseUsedByStrategy(
+            release="26.03", strategy="prestage", state="applying"
+        )
+
+        response = self._send_request()
+
+        self._assert_pecan_and_response(
+            response,
+            http.client.CONFLICT,
+            "Cannot delete release 26.03, used by the prestage strategy "
+            "(applying). Wait for the strategy to finish or delete it first",
+        )
+
+    def test_delete_fails_with_unexpected_error(self):
+        """Test delete fails with an unexpected error"""
+        self.mock_delete.side_effect = Exception("fake error")
+
+        response = self._send_request()
+
+        self._assert_pecan_and_response(
+            response,
+            http.client.INTERNAL_SERVER_ERROR,
+            "Unable to delete the release 26.03: fake error",
+        )
+
+    def test_delete_fails_with_release_in_query(self):
+        """Test delete fails with the major release in the query string"""
+        for count, url in enumerate(
+            ("/v1.0/software?release=26.03", "/v1.0/software/26.03?release=26.10"),
+            start=1,
+        ):
+            self.url = url
+
+            response = self._send_request()
+
+            self._assert_pecan_and_response(
+                response,
+                http.client.BAD_REQUEST,
+                "The major release must be given in the path",
+                call_count=count,
+            )
+        self.mock_delete.assert_not_called()
+
+    def test_delete_takes_the_upload_lock(self):
+        """Test delete runs with the upload lock taken"""
+
+        def fake_delete(context, release):
+            lock = lockutils.internal_lock(software.LOCK_NAME)
+            acquired = lock.acquire(blocking=False)
+            if acquired:
+                lock.release()
+            self.assertFalse(acquired)
+            return [FAKE_ENTRY]
+
+        self.mock_delete.side_effect = fake_delete
+
+        response = self._send_request()
+
+        self._assert_response(response)
+        self.mock_delete.assert_called_once()
+
+    def _send_request_with_lock_held(self, wait):
+        """Send a request while the upload lock is held
+
+        The request is sent from a thread, so a request that waits for the lock
+        is reported by the caller after the wait, instead of hanging until the
+        test timeout. The lock is released after the wait, so the request can
+        finish, and self.lock_released is set before the release.
+
+        :param wait: seconds to wait for the request to finish
+        :return: tuple of whether the request was still running after the wait,
+            which means it waited for the lock, and its response
+        """
+        self.lock_released = threading.Event()
+        result = {}
+
+        def send_request():
+            try:
+                result["response"] = self._send_request()
+            except BaseException as error:  # pylint: disable=broad-except
+                result["error"] = error
+
+        lock = lockutils.internal_lock(software.LOCK_NAME)
+        self.assertTrue(lock.acquire(blocking=False))
+        thread = threading.Thread(target=send_request)
+        thread.start()
+        thread.join(wait)
+        waited = thread.is_alive()
+        self.lock_released.set()
+        lock.release()
+        thread.join(30)
+
+        self.assertFalse(thread.is_alive(), "The request did not finish")
+        if "error" in result:
+            raise result["error"]
+        return waited, result["response"]
+
+    def test_delete_rejected_request_does_not_wait_for_the_lock(self):
+        """Test delete checks the request before taking the upload lock"""
+        self.url = "/v1.0/software/26.3"
+
+        waited, response = self._send_request_with_lock_held(5)
+
+        self.assertFalse(waited, "The request waited for the upload lock")
+        self.assertEqual(http.client.BAD_REQUEST, response.status_code)
+
+        self.headers["X_ROLE"] = "reader"
+        self.url = "/v1.0/software/26.03"
+
+        waited, response = self._send_request_with_lock_held(5)
+
+        self.assertFalse(waited, "The request waited for the upload lock")
+        self.assertEqual(http.client.FORBIDDEN, response.status_code)
+        self.mock_delete.assert_not_called()
+
+    def test_delete_waits_for_the_lock(self):
+        """Test delete of a valid request waits for the upload lock"""
+
+        def fake_delete(context, release):
+            # The deletion only runs once the lock is released
+            self.assertTrue(self.lock_released.is_set())
+            return [FAKE_ENTRY]
+
+        self.mock_delete.side_effect = fake_delete
+
+        waited, response = self._send_request_with_lock_held(1)
+
+        self.assertTrue(waited, "The request did not wait for the upload lock")
+        self._assert_response(response)
+        self.mock_delete.assert_called_once()
+
+    def test_delete_fails_with_reader_role(self):
+        """Test delete fails without the admin or configurator role"""
+        self.headers["X_ROLE"] = "reader"
+
+        response = self._send_request()
+
+        self.assertEqual(http.client.FORBIDDEN, response.status_code)
+        self.mock_delete.assert_not_called()

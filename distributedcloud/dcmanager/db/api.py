@@ -224,6 +224,15 @@ def subcloud_get_all(context):
     return IMPL.Connection(context).subcloud_get_all()
 
 
+def subcloud_count_by_software_version(context, software_version):
+    """Count the subclouds of a software version.
+
+    :param software_version: major release (YY.MM)
+    :return: the number of subclouds
+    """
+    return IMPL.Connection(context).subcloud_count_by_software_version(software_version)
+
+
 def subcloud_get_all_by_group_id(context, group_id):
     """Retrieve all subclouds that belong to the specified group id"""
     return IMPL.Connection(context).subcloud_get_all_by_group_id(group_id)

@@ -354,3 +354,20 @@ class SoftwareUploadFailed(DCManagerException):
 
 class InsufficientVaultSpace(DCManagerException):
     message = _("Insufficient disk space in %(target_dir)s: %(details)s")
+
+
+class SoftwareReleaseNotFound(NotFound):
+    message = _("Release %(release)s not found in the dc-vault")
+
+
+class SoftwareReleaseInUse(Conflict):
+    message = _(
+        "Cannot delete release %(release)s, it is used by %(count)s subcloud(s)"
+    )
+
+
+class SoftwareReleaseUsedByStrategy(Conflict):
+    message = _(
+        "Cannot delete release %(release)s, used by the %(strategy)s strategy "
+        "(%(state)s). Wait for the strategy to finish or delete it first"
+    )

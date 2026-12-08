@@ -24,6 +24,12 @@ software_rules = [
         description="List the software release files of the dc-vault.",
         operations=[{"method": "GET", "path": "/v1.0/software"}],
     ),
+    policy.DocumentedRuleDefault(
+        name=POLICY_ROOT % "delete",
+        check_str="rule:" + base.ADMIN_OR_CONFIGURATOR,
+        description="Delete a major release from the dc-vault.",
+        operations=[{"method": "DELETE", "path": "/v1.0/software/{release}"}],
+    ),
 ]
 
 

@@ -11,8 +11,8 @@ import tempfile
 
 import mock
 
-from dccommon import consts as dccommon_consts
 from dccommon import software_vault
+from dccommon.tests import vault_fixture
 from dcmanager.common import exceptions
 from dcmanager.common import software_upload
 from dcmanager.tests.base import DCManagerTestCase
@@ -39,21 +39,14 @@ RELEASES = {
 BASE_FILES = ("prepatched.iso", "prepatched.sig", "p2.patch")
 
 
-class TestSoftwareUpload(DCManagerTestCase):
+class TestSoftwareUpload(vault_fixture.VaultMixin, DCManagerTestCase):
     """Test class for the dc-vault software upload"""
 
     def setUp(self):
         super().setUp()
-        self.vault_dir = tempfile.mkdtemp()
+        self.create_vault(MAJOR_RELEASE)
         self.src_dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.vault_dir, ignore_errors=True)
         self.addCleanup(shutil.rmtree, self.src_dir, ignore_errors=True)
-        mock_patch = mock.patch.object(
-            dccommon_consts, "SOFTWARE_VAULT_DIR", self.vault_dir
-        )
-        mock_patch.start()
-        self.addCleanup(mock_patch.stop)
-        self.release_dir = os.path.join(self.vault_dir, MAJOR_RELEASE)
 
         self.mock_get_release_info_list = self._mock_object(
             software_upload.release_file, "get_release_info_list"
@@ -540,33 +533,19 @@ class TestSoftwareUpload(DCManagerTestCase):
         )
         self.mock_get_release_info_list.assert_not_called()
 
-    def _create_vault_file(self, major_release, filename):
-        path = os.path.join(self.vault_dir, major_release, filename)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            f.write(f"content of {filename}")
-        return path
-
-    def test_upload_removes_stale_temporary_files(self):
-        # Left by uploads stopped while storing a file, e.g. by a swact
-        stale = [
-            self._create_vault_file(MAJOR_RELEASE, ".upload-ga.iso.tmp"),
-            self._create_vault_file("26.10", ".upload-other-major.patch.tmp"),
-        ]
-        other = self._create_vault_file(MAJOR_RELEASE, ".other.tmp")
-        real_check_disk_space = software_upload._check_disk_space
-
-        def check_disk_space(required, freed_size):
-            # Their space is available for the upload
-            self.assertFalse(any(os.path.exists(path) for path in stale))
-            real_check_disk_space(required, freed_size)
+    def test_upload_removes_stale_files_before_checking_disk_space(self):
+        # The space of the files left by an interrupted upload or deletion is
+        # available for the upload. The cases are tested in test_software_vault.
+        calls = mock.Mock()
 
         with mock.patch.object(
-            software_upload, "_check_disk_space", side_effect=check_disk_space
-        ):
+            software_vault, "remove_stale_files", calls.remove_stale_files
+        ), mock.patch.object(software_upload, "_check_disk_space", calls.check):
             self._upload(*BASE_FILES)
 
-        self.assertTrue(os.path.exists(other))
+        self.assertEqual(
+            ["remove_stale_files", "check"], [call[0] for call in calls.mock_calls]
+        )
         self._assert_vault(BASE_FILES)
 
     def test_upload_temporary_file_is_not_a_load_image(self):

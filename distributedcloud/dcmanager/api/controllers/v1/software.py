@@ -23,6 +23,7 @@ from dcmanager.api.policies import software as software_policy
 from dcmanager.api import policy
 from dcmanager.common import exceptions
 from dcmanager.common.i18n import _
+from dcmanager.common import software_delete
 from dcmanager.common import software_upload
 from dcmanager.common import utils
 
@@ -282,24 +283,7 @@ class SoftwareController(object):
                     type: object
                     properties:
                       files:
-                        type: array
-                        items:
-                          type: object
-                          properties:
-                            file:
-                              type: string
-                            release_id:
-                              type: string
-                            sw_version:
-                              type: string
-                            type:
-                              type: string
-                              enum: [ga-iso, prepatched-iso, patch]
-                            sig:
-                              type: string
-                            reboot_required:
-                              type: string
-                              enum: [Y, N]
+                        $ref: '#/components/schemas/software_files'
                   example:
                     files:
                     - file: starlingx-27.03.1.patch
@@ -339,3 +323,108 @@ class SoftwareController(object):
             return {"files": self._upload(files, move=True)}
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    # The deletions are serialized with the uploads, since they remove the
+    # dc-vault directory of a major release
+    @staticmethod
+    @utils.synchronized(LOCK_NAME)
+    def _delete(context, release):
+        try:
+            return software_delete.delete_major_release(context, release)
+        except exceptions.SoftwareReleaseNotFound as e:
+            pecan.abort(httpclient.NOT_FOUND, str(e))
+        except (
+            exceptions.SoftwareReleaseInUse,
+            exceptions.SoftwareReleaseUsedByStrategy,
+        ) as e:
+            pecan.abort(httpclient.CONFLICT, str(e))
+        except Exception as e:
+            LOG.exception(f"Unable to delete the release {release}")
+            pecan.abort(
+                httpclient.INTERNAL_SERVER_ERROR,
+                _("Unable to delete the release %(release)s: %(error)s")
+                % {"release": release, "error": e},
+            )
+
+    # The request is checked before the lock, so a rejected request does not
+    # wait for an upload
+    @index.when(method="DELETE", template="json")
+    def delete(self, release=None):
+        """Delete a major release from the dc-vault.
+
+        :param release: major release (YY.MM)
+        ---
+        /v1.0/software/{release}:
+          delete:
+            summary: Delete a major release from the dc-vault
+            description: |
+              Delete all the ISO/SIG and .patch files of a major release
+              from /opt/dc-vault/software/<YY.MM>/, with its dc-vault index
+              and directory. Only a whole major release can be deleted.
+              A major release run by subclouds, or prestaged by a prestage
+              strategy or a sw-deploy strategy with prestage that is not
+              finished, is rejected.
+            operationId: deleteSoftware
+            tags:
+            - software
+            parameters:
+            - name: release
+              in: path
+              description: Major release (YY.MM) to delete
+              required: true
+              schema:
+                type: string
+              example: "26.03"
+            responses:
+              200:
+                description: Major release deleted successfully
+                content:
+                  application/json:
+                    schema:
+                      type: object
+                      properties:
+                        files:
+                          $ref: '#/components/schemas/software_files'
+                    example:
+                      files:
+                      - file: starlingx-26.03.0.iso
+                        release_id: starlingx-26.03.0
+                        sw_version: 26.03.0
+                        type: ga-iso
+                        sig: starlingx-26.03.0.sig
+                        reboot_required: Y
+              400:
+                description: Bad request - invalid major release
+              404:
+                description: Major release not found in the dc-vault
+              409:
+                description: >-
+                  Release cannot be deleted because it is in use by one or
+                  more subclouds or by an active prestage strategy
+              500:
+                description: Internal server error
+        """
+        policy.authorize(
+            software_policy.POLICY_ROOT % "delete",
+            {},
+            restcomm.extract_credentials_for_policy(),
+        )
+        if "release" in request.GET:
+            # Only the path selects the major release to delete
+            pecan.abort(
+                httpclient.BAD_REQUEST,
+                _("The major release must be given in the path"),
+            )
+        if release is None:
+            pecan.abort(httpclient.BAD_REQUEST, _("A major release is required"))
+        if not dccommon_utils.is_major_release(release):
+            pecan.abort(
+                httpclient.BAD_REQUEST,
+                _("Invalid release %s, expected a major release (YY.MM)") % release,
+            )
+        context = restcomm.extract_context_from_environ()
+        LOG.info(
+            f"Deleting release {release} from the dc-vault, requested by user "
+            f"{context.user_name} of project {context.project_id}"
+        )
+        return {"files": self._delete(context, release)}

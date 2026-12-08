@@ -5,46 +5,24 @@
 #
 import os
 import shutil
-import tempfile
 
 import mock
 from oslotest import base
 
 from dccommon import software_vault
+from dccommon.tests import vault_fixture
 
 MAJOR_RELEASE = "27.03"
-
-ISO_ENTRY = {
-    "file": "starlingx-27.03.0.iso",
-    "release_id": "starlingx-27.03.0",
-    "sw_version": "27.03.0",
-    "type": software_vault.TYPE_GA_ISO,
-    "sig": "starlingx-27.03.0.sig",
-    "reboot_required": "Y",
-}
-PATCH_ENTRY = {
-    "file": "starlingx-27.03.1.patch",
-    "release_id": "starlingx-27.03.1",
-    "sw_version": "27.03.1",
-    "type": software_vault.TYPE_PATCH,
-    "sig": software_vault.INDEX_NO_VALUE,
-    "reboot_required": "N",
-}
+ISO_ENTRY = vault_fixture.iso_entry(MAJOR_RELEASE)
+PATCH_ENTRY = vault_fixture.patch_entry(MAJOR_RELEASE)
 
 
-class TestSoftwareVault(base.BaseTestCase):
+class TestSoftwareVault(vault_fixture.VaultMixin, base.BaseTestCase):
     """Tests for the dc-vault software index."""
 
     def setUp(self):
         super().setUp()
-        self.vault_dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.vault_dir, ignore_errors=True)
-        mock_patch = mock.patch.object(
-            software_vault.consts, "SOFTWARE_VAULT_DIR", self.vault_dir
-        )
-        mock_patch.start()
-        self.addCleanup(mock_patch.stop)
-        self.release_dir = os.path.join(self.vault_dir, MAJOR_RELEASE)
+        self.create_vault(MAJOR_RELEASE)
 
     def _write_index_file(self, content):
         os.makedirs(self.release_dir, exist_ok=True)
@@ -161,3 +139,139 @@ class TestSoftwareVault(base.BaseTestCase):
         shutil.rmtree(self.vault_dir)
 
         self.assertEqual([], software_vault.list_entries())
+
+    def test_remove_major_release(self):
+        self.create_vault_files(
+            "starlingx-27.03.0.iso", "starlingx-27.03.0.sig", "starlingx-27.03.1.patch"
+        )
+        software_vault.write_index(MAJOR_RELEASE, [ISO_ENTRY, PATCH_ENTRY])
+
+        removed = software_vault.remove_major_release(MAJOR_RELEASE)
+
+        self.assertEqual([ISO_ENTRY, PATCH_ENTRY], removed)
+        self.assertEqual([], os.listdir(self.vault_dir))
+
+    def test_remove_major_release_removes_files_not_in_index(self):
+        # Including the temporary files of an upload that could not finish
+        self.create_vault_files(
+            "starlingx-27.03.1.patch", "notes.txt", ".upload-x.patch.tmp"
+        )
+        software_vault.write_index(MAJOR_RELEASE, [PATCH_ENTRY])
+
+        removed = software_vault.remove_major_release(MAJOR_RELEASE)
+
+        self.assertEqual([PATCH_ENTRY], removed)
+        self.assertEqual([], os.listdir(self.vault_dir))
+
+    def test_remove_major_release_with_missing_files(self):
+        # An entry whose file is already gone is still removed from the index
+        software_vault.write_index(MAJOR_RELEASE, [PATCH_ENTRY])
+
+        self.assertEqual(
+            [PATCH_ENTRY], software_vault.remove_major_release(MAJOR_RELEASE)
+        )
+        self.assertEqual([], os.listdir(self.vault_dir))
+
+    def test_remove_major_release_without_index(self):
+        self.create_vault_files("starlingx-27.03.0.iso")
+
+        self.assertEqual([], software_vault.remove_major_release(MAJOR_RELEASE))
+        self.assertEqual([], os.listdir(self.vault_dir))
+
+    def test_remove_major_release_keeps_other_major_releases(self):
+        other_dir = os.path.join(self.vault_dir, "26.10")
+        os.makedirs(other_dir)
+        self.create_vault_files("starlingx-27.03.0.iso")
+
+        software_vault.remove_major_release(MAJOR_RELEASE)
+
+        self.assertEqual(["26.10"], os.listdir(self.vault_dir))
+
+    def test_remove_major_release_fails_to_remove_files(self):
+        # The major release is removed at once by the rename, and the renamed
+        # directory is removed by the next deletion or upload
+        self.create_vault_files("starlingx-27.03.1.patch")
+        software_vault.write_index(MAJOR_RELEASE, [PATCH_ENTRY])
+
+        with mock.patch.object(
+            software_vault.shutil, "rmtree", side_effect=OSError("fake error")
+        ):
+            removed = software_vault.remove_major_release(MAJOR_RELEASE)
+
+        self.assertEqual([PATCH_ENTRY], removed)
+        self.assertEqual([], software_vault.get_major_releases())
+        self.assertEqual([], software_vault.list_entries())
+        leftovers = os.listdir(self.vault_dir)
+        self.assertEqual(1, len(leftovers))
+        self.assertTrue(leftovers[0].startswith(".deleting-27.03-"), leftovers)
+
+        # The same major release is uploaded and deleted again
+        self.create_vault_files("starlingx-27.03.0.iso")
+        self.assertEqual([], software_vault.remove_major_release(MAJOR_RELEASE))
+        self.assertEqual([], os.listdir(self.vault_dir))
+
+    def test_remove_major_release_with_leftover_of_same_release(self):
+        # A leftover that cannot be removed does not prevent the deletion
+        leftover = os.path.join(self.vault_dir, ".deleting-27.03-abcd1234")
+        os.makedirs(leftover)
+        with open(os.path.join(leftover, "file"), "w") as f:
+            f.write("content")
+        self.create_vault_files("starlingx-27.03.1.patch")
+        software_vault.write_index(MAJOR_RELEASE, [PATCH_ENTRY])
+
+        with mock.patch.object(
+            software_vault.shutil, "rmtree", side_effect=OSError("fake error")
+        ):
+            removed = software_vault.remove_major_release(MAJOR_RELEASE)
+
+        self.assertEqual([PATCH_ENTRY], removed)
+        self.assertEqual([], software_vault.get_major_releases())
+        self.assertEqual(2, len(os.listdir(self.vault_dir)))
+
+    def test_remove_stale_files(self):
+        stale_files = [
+            self.create_vault_file(MAJOR_RELEASE, ".upload-ga.iso.tmp"),
+            self.create_vault_file("26.10", ".upload-other.patch.tmp"),
+        ]
+        kept = [
+            self.create_vault_file(MAJOR_RELEASE, "starlingx-27.03.1.patch"),
+            self.create_vault_file(MAJOR_RELEASE, ".other.tmp"),
+        ]
+        leftover = os.path.join(self.vault_dir, ".deleting-26.03-abcd1234")
+        os.makedirs(leftover)
+
+        software_vault.remove_stale_files()
+
+        self.assertFalse(any(os.path.exists(path) for path in stale_files))
+        self.assertFalse(os.path.exists(leftover))
+        self.assertTrue(all(os.path.exists(path) for path in kept))
+
+    def test_remove_stale_files_without_vault(self):
+        shutil.rmtree(self.vault_dir)
+
+        software_vault.remove_stale_files()
+
+    def test_remove_stale_files_with_leftover_that_cannot_be_removed(self):
+        leftover = os.path.join(self.vault_dir, ".deleting-26.03-abcd1234")
+        os.makedirs(leftover)
+
+        with mock.patch.object(
+            software_vault.shutil, "rmtree", side_effect=OSError("fake error")
+        ):
+            software_vault.remove_stale_files()
+
+        self.assertTrue(os.path.exists(leftover))
+
+    def test_remove_major_release_fails_to_rename(self):
+        # Nothing is removed if the directory cannot be renamed
+        self.create_vault_files("starlingx-27.03.1.patch")
+        software_vault.write_index(MAJOR_RELEASE, [PATCH_ENTRY])
+
+        with mock.patch.object(
+            software_vault.os, "rename", side_effect=OSError("fake error")
+        ):
+            self.assertRaises(
+                OSError, software_vault.remove_major_release, MAJOR_RELEASE
+            )
+
+        self.assertEqual([PATCH_ENTRY], software_vault.read_index(MAJOR_RELEASE))

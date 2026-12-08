@@ -91,6 +91,12 @@ SW_UPDATE_STATE_ABORTED = "aborted"
 SW_UPDATE_STATE_FAILED = "failed"
 SW_UPDATE_STATE_DELETING = "deleting"
 SW_UPDATE_STATE_DELETED = "deleted"
+# The states of a strategy that has ended
+SW_UPDATE_FINISHED_STATES = (
+    SW_UPDATE_STATE_COMPLETE,
+    SW_UPDATE_STATE_FAILED,
+    SW_UPDATE_STATE_ABORTED,
+)
 
 # Software misc info
 ISO_VERSION = "0"

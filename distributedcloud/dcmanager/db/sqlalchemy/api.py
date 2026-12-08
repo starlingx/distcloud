@@ -537,6 +537,15 @@ class Connection(object):
         return model_query(self.context, models.Subcloud).filter_by(deleted=0).all()
 
     @require_context()
+    def subcloud_count_by_software_version(self, software_version):
+        # Counted by the database, so this scales to a large number of subclouds
+        return (
+            model_query(self.context, models.Subcloud)
+            .filter_by(deleted=0, software_version=software_version)
+            .count()
+        )
+
+    @require_context()
     def subcloud_get_all_by_group_id(self, group_id):
         """Retrieve all subclouds that belong to the specified group id"""
 

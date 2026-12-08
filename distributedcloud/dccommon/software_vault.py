@@ -25,9 +25,12 @@ Lines starting with # are comments.
 """
 
 import contextlib
+import glob
 import os
 import re
+import shutil
 import tempfile
+import uuid
 
 from oslo_log import log as logging
 
@@ -39,6 +42,15 @@ LOG = logging.getLogger(__name__)
 INDEX_FILENAME = "index-filename-to-relid.txt"
 INDEX_FIELDS = ("file", "release_id", "sw_version", "type", "sig", "reboot_required")
 INDEX_NO_VALUE = "-"
+
+# Prefix of a major release directory being removed, followed by the major
+# release and a unique suffix. It is not a major release (YY.MM), so it is not
+# listed.
+DELETING_PREFIX = ".deleting-"
+
+# Temporary name of a file while it is stored: .upload-<file>.tmp
+TMP_PREFIX = ".upload-"
+TMP_SUFFIX = ".tmp"
 
 TYPE_GA_ISO = "ga-iso"
 TYPE_PREPATCHED_ISO = "prepatched-iso"
@@ -155,3 +167,60 @@ def list_entries(major_release=None):
     major_releases = [major_release] if major_release else get_major_releases()
     entries = [entry for release in major_releases for entry in read_index(release)]
     return sorted(entries, key=_sw_version_key)
+
+
+def remove_stale_files():
+    """Remove what interrupted operations left in the dc-vault.
+
+    - The temporary files of an upload that was stopped while a file was
+      stored.
+    - The directories of the deletions that could not remove all the files.
+
+    The writers must be serialized by the caller.
+    """
+    pattern = os.path.join(consts.SOFTWARE_VAULT_DIR, "*", f"{TMP_PREFIX}*{TMP_SUFFIX}")
+    for path in glob.glob(pattern):
+        LOG.warning(f"Removing {path}, left by an interrupted upload")
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(path)
+
+    pattern = os.path.join(consts.SOFTWARE_VAULT_DIR, DELETING_PREFIX + "*")
+    for path in glob.glob(pattern):
+        LOG.warning(f"Removing {path}, left by an earlier deletion")
+        try:
+            shutil.rmtree(path)
+        except OSError as e:
+            LOG.warning(f"Unable to remove {path}: {e}")
+
+
+def remove_major_release(major_release):
+    """Remove a major release from the dc-vault.
+
+    The major release directory is renamed first, so the major release is
+    removed at once: the list, the uploads and the subcloud installs never
+    see a partly removed major release. The renamed directory is then
+    removed with all its files. If it cannot be removed, it is removed by
+    the next upload or deletion (remove_stale_files). The writers must be
+    serialized by the caller.
+
+    :param major_release: major release (YY.MM)
+    :return: list of the index entries of the removed ISO and .patch files
+    """
+    remove_stale_files()
+    vault_dir = get_vault_dir(major_release)
+    # The unique suffix keeps the rename from failing if a directory of an
+    # earlier deletion of the same major release could not be removed
+    deleting_dir = os.path.join(
+        consts.SOFTWARE_VAULT_DIR,
+        f"{DELETING_PREFIX}{major_release}-{uuid.uuid4().hex[:8]}",
+    )
+    entries = read_index(major_release)
+    os.rename(vault_dir, deleting_dir)
+    try:
+        shutil.rmtree(deleting_dir)
+    except OSError as e:
+        LOG.warning(
+            f"Unable to remove {deleting_dir}, it is removed by the next "
+            f"upload or deletion: {e}"
+        )
+    return entries
