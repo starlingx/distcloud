@@ -54,6 +54,39 @@ class TestUtils(base.DCCommonTestCase):
             timeout=2,
         )
 
+    def test_is_major_release_with_valid_format(self):
+        for value in ("23.09", "24.09", "25.03", "26.10", "27.03", "00.00"):
+            self.assertTrue(utils.is_major_release(value), value)
+
+    def test_is_major_release_with_invalid_format(self):
+        for value in (
+            "1.2",
+            "27.3",
+            "2027.03",
+            "123.45",
+            "01.234",
+            "10.2",
+            "a1.02",
+            "01.b2",
+            "01-02",
+            "10",
+            "01. 02",
+            "20.",
+            "24.09.1",
+            "20.01.1",
+            "100.100",
+            "starlingx-27.03.0",
+            # A trailing newline and non-ASCII digits are not accepted
+            "27.03\n",
+            "\u0662\u0667.\u0660\u0663",
+            "",
+        ):
+            self.assertFalse(utils.is_major_release(value), repr(value))
+
+    def test_is_major_release_with_other_types(self):
+        for value in (None, 27.03, ["27.03"], b"27.03"):
+            self.assertFalse(utils.is_major_release(value), repr(value))
+
 
 class TestBmcIsReachable(base.DCCommonTestCase):
     """Tests for utils.bmc_is_reachable"""

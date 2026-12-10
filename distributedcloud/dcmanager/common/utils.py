@@ -1957,7 +1957,7 @@ def get_validated_sw_version_for_prestage(
 
     # If the release parameter is present in the payload, it validates if
     # the format is MM.mm. Otherwise it will return error.
-    if software_version and not is_major_release(software_version):
+    if software_version and not cutils.is_major_release(software_version):
         return None, (
             "Specified release format is not supported. Version format "
             "must be MM.mm."
@@ -2468,32 +2468,6 @@ def validate_major_release_version_supported(release_version_to_check):
         raise exceptions.ValidateFail(msg)
 
     return True
-
-
-def is_major_release(version):
-    """Check if a given version is a valid major release
-
-    This function is useful for determining whether a given version
-    represents a major release.
-
-    Both the MM part and the mm part must have two digits.
-
-    Args:
-        version (str): The requested version value
-
-    Returns:
-        bool: `True` if the version value meets the expected format.
-        `False` if the version format is not valid.
-
-    """
-    pattern = r"^\d{2}\.\d{2}$"
-    if not re.match(pattern, version):
-        return False
-
-    MM, mm = version.split(".")
-    MM = int(MM)
-    mm = int(mm)
-    return 0 <= MM <= 99 and 0 <= mm <= 99
 
 
 def get_major_release(version: str) -> Optional[str]:

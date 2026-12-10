@@ -17,6 +17,7 @@ from pecan import expose
 from pecan import request
 
 from dccommon import software_vault
+from dccommon import utils as dccommon_utils
 from dcmanager.api.controllers import restcomm
 from dcmanager.api.policies import software as software_policy
 from dcmanager.api import policy
@@ -196,7 +197,7 @@ class SoftwareController(object):
         if release is not None and not isinstance(release, str):
             # A repeated query parameter is given as a list
             pecan.abort(httpclient.BAD_REQUEST, _("Only one release can be given"))
-        if release is not None and not software_vault.is_major_release(release):
+        if release is not None and not dccommon_utils.is_major_release(release):
             pecan.abort(
                 httpclient.BAD_REQUEST,
                 _("Invalid release %s, expected a major release (YY.MM)") % release,

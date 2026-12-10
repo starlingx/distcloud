@@ -20,6 +20,7 @@ import json
 import multiprocessing
 import os
 import random
+import re
 import subprocess
 import threading
 import time
@@ -58,6 +59,9 @@ STALE_TOKEN_DURATION_STEP = 20
 TIMEOUT_EXITCODE = 124
 
 MAX_PARALLEL_SUBCLOUD_BMC_PROBE = 100
+
+# A major release is YY.MM, with ASCII digits only
+MAJOR_RELEASE_PATTERN = re.compile(r"[0-9]{2}\.[0-9]{2}")
 
 
 class CachingWrapper:
@@ -440,6 +444,18 @@ def is_token_expiring_soon(
 
 def get_ssl_cert_ca_file():
     return os.path.join(consts.SSL_CERT_CA_DIR, consts.CERT_CA_FILE_DEBIAN)
+
+
+def is_major_release(value):
+    """Check whether a value is a major release (YY.MM).
+
+    Both parts must have two ASCII digits, so 27.3, 27.03.1, a value with a
+    trailing newline and non-ASCII digits are not major releases.
+
+    :param value: the value to check
+    :return: True if the value is a string in the YY.MM format
+    """
+    return isinstance(value, str) and bool(MAJOR_RELEASE_PATTERN.fullmatch(value))
 
 
 def _power_off_wrapper(

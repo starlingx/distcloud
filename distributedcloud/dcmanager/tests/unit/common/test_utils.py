@@ -343,31 +343,6 @@ class TestCommonUtils(DCManagerTestCase):
             )
             self.assertEqual(err.args[0], errors[index])
 
-    def test_is_major_release_with_valid_format(self):
-        self.assertTrue(utils.is_major_release("23.09"))
-        self.assertTrue(utils.is_major_release("24.09"))
-        self.assertTrue(utils.is_major_release("25.03"))
-
-    def test_is_major_release_with_invalid_format(self):
-        self.assertFalse(utils.is_major_release("1.2"))
-        self.assertFalse(utils.is_major_release("123.45"))
-        self.assertFalse(utils.is_major_release("01.234"))
-        self.assertFalse(utils.is_major_release("1.234"))
-        self.assertFalse(utils.is_major_release("10.2"))
-        self.assertFalse(utils.is_major_release("a1.02"))
-        self.assertFalse(utils.is_major_release("01.b2"))
-        self.assertFalse(utils.is_major_release("01-02"))
-        self.assertFalse(utils.is_major_release("10"))
-        self.assertFalse(utils.is_major_release("01. 02"))
-        self.assertFalse(utils.is_major_release("20."))
-        self.assertFalse(utils.is_major_release("24.09.1"))
-
-    def test_is_major_release_with_out_of_range_format(self):
-        self.assertFalse(utils.is_major_release("100.01"))
-        self.assertFalse(utils.is_major_release("01.100"))
-        self.assertFalse(utils.is_major_release("100.100"))
-        self.assertFalse(utils.is_major_release("20.01.1"))
-
     def test_get_major_release(self):
         self.assertEqual(utils.get_major_release("starlingx-24.09"), "24.09")
         self.assertEqual(utils.get_major_release("starlingx-24.09.1"), "24.09")

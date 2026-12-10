@@ -32,6 +32,7 @@ import tempfile
 from oslo_log import log as logging
 
 from dccommon import consts
+from dccommon import utils
 
 LOG = logging.getLogger(__name__)
 
@@ -43,9 +44,6 @@ TYPE_GA_ISO = "ga-iso"
 TYPE_PREPATCHED_ISO = "prepatched-iso"
 TYPE_PATCH = "patch"
 ISO_TYPES = (TYPE_GA_ISO, TYPE_PREPATCHED_ISO)
-
-# A major release is YY.MM, with ASCII digits only
-MAJOR_RELEASE_PATTERN = re.compile(r"[0-9]{2}\.[0-9]{2}")
 
 
 def version_key(sw_version):
@@ -65,11 +63,6 @@ def get_vault_dir(major_release):
     return os.path.join(consts.SOFTWARE_VAULT_DIR, major_release)
 
 
-def is_major_release(value):
-    """Check whether a value is a major release (YY.MM)."""
-    return isinstance(value, str) and bool(MAJOR_RELEASE_PATTERN.fullmatch(value))
-
-
 def get_major_releases():
     """Get the major releases (YY.MM) that have a dc-vault directory."""
     try:
@@ -79,7 +72,7 @@ def get_major_releases():
     return sorted(
         name
         for name in names
-        if is_major_release(name) and os.path.isdir(get_vault_dir(name))
+        if utils.is_major_release(name) and os.path.isdir(get_vault_dir(name))
     )
 
 

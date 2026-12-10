@@ -103,21 +103,6 @@ class TestSoftwareVault(base.BaseTestCase):
 
         self.assertEqual(["26.10", "27.03"], software_vault.get_major_releases())
 
-    def test_is_major_release(self):
-        for value in ("27.03", "26.10"):
-            self.assertTrue(software_vault.is_major_release(value), value)
-        for value in (
-            "27.3",
-            "2027.03",
-            "27.03.1",
-            "27.03\n",
-            "\u0662\u0667.\u0660\u0663",
-            "",
-            None,
-            ["27.03"],
-        ):
-            self.assertFalse(software_vault.is_major_release(value), repr(value))
-
     def test_list_entries_with_invalid_sw_version(self):
         # An invalid sw_version in the index does not fail the list
         bad = dict(PATCH_ENTRY, file="bad.patch", sw_version="27.03.\u00b2")
