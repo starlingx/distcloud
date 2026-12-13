@@ -1,0 +1,18 @@
+[Unit]
+Description=DC Certificate Monitor Service
+# No After=: SM starts it after dcmanager-manager.
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/dccertmon --config-file /etc/dccertmon/dccertmon.conf
+# SM owns restart and recovery.
+Restart=no
+# Below SM's 60s disable timeout.
+TimeoutStopSec=15
+# Discard stdout (duplicates the log lines); stderr stays in the journal.
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -38,6 +38,8 @@ override_dh_install:
 	install -p -D -m 644 files/dcorch-engine-worker.service $(SYSTEMD_DIR)/dcorch-engine-worker.service
 	install -p -D -m 644 files/dcorch-sysinv-api-proxy.service $(SYSTEMD_DIR)/dcorch-sysinv-api-proxy.service
 	install -p -D -m 644 files/dcorch-identity-api-proxy.service $(SYSTEMD_DIR)/dcorch-identity-api-proxy.service
+	install -p -D -m 644 files/dcorch-usm-api-proxy.service $(SYSTEMD_DIR)/dcorch-usm-api-proxy.service
+	install -p -D -m 644 files/dccertmon.service $(SYSTEMD_DIR)/dccertmon.service
 
 	install -p -D -m 644 files/dcdbsync-api.service $(SYSTEMD_DIR)/dcdbsync-api.service
 	install -p -D -m 644 files/dcagent-api.service $(SYSTEMD_DIR)/dcagent-api.service

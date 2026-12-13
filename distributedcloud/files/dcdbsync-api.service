@@ -1,12 +1,18 @@
 [Unit]
 Description=DC DBsync Agent API Service
-After=syslog.target network.target postgresql.service
+# No After=: SM starts it after keystone.
 
 [Service]
 Type=simple
 User=root
 ExecStart=/usr/bin/dcdbsync-api --config-file /etc/dcdbsync/dcdbsync.conf
-Restart=on-failure
+# SM owns restart and recovery.
+Restart=no
+# Below SM's 20s disable timeout.
+TimeoutStopSec=15
+# Discard stdout (duplicates the log lines); stderr stays in the journal.
+StandardOutput=null
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
