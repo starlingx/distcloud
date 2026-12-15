@@ -1522,6 +1522,22 @@ def get_matching_iso(software_version=None):
         return None, str(e)
 
 
+def is_ignore_health_requested(backup_values: dict) -> bool:
+    """Check if the backup values request to skip the health check
+
+    Mirrors the ignore_health override of the backup playbook, which skips the
+    wait for a healthy system when it is true.
+    """
+    if not isinstance(backup_values, dict):
+        return False
+    value = backup_values.get("ignore_health")
+
+    # Same truthy values as the ansible bool filter
+    if isinstance(value, str):
+        return value.strip().lower() in ("y", "yes", "on", "1", "true", "t")
+    return value is True or (isinstance(value, (int, float)) and value == 1)
+
+
 def is_subcloud_healthy(subcloud_region, subcloud_ip: str = None):
 
     system_health = ""

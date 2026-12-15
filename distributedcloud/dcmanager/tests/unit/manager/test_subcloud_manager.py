@@ -3589,6 +3589,32 @@ class TestSubcloudBackup(BaseTestSubcloudManager):
             consts.BACKUP_STATE_VALIDATE_FAILED, updated_subcloud.backup_status
         )
 
+    @mock.patch.object(cutils, "is_subcloud_healthy", return_value=False)
+    def test_backup_create_ignore_health_skips_health_check(self, mock_is_healthy):
+        self.backup_values["local_only"] = False
+        self.backup_values["registry_images"] = True
+        self.backup_values["backup_values"] = {"ignore_health": True}
+
+        self.sm.create_subcloud_backups(self.ctx, payload=self.backup_values)
+        mock_is_healthy.assert_not_called()
+        updated_subcloud = db_api.subcloud_get_by_name(self.ctx, self.subcloud.name)
+        self.assertNotEqual(
+            consts.BACKUP_STATE_VALIDATE_FAILED, updated_subcloud.backup_status
+        )
+
+    def test_is_ignore_health_requested(self):
+        self.assertTrue(cutils.is_ignore_health_requested({"ignore_health": True}))
+        self.assertTrue(cutils.is_ignore_health_requested({"ignore_health": "True"}))
+        for value in ("yes", "Y", "on", "t", "1", 1):
+            self.assertTrue(cutils.is_ignore_health_requested({"ignore_health": value}))
+        self.assertFalse(cutils.is_ignore_health_requested({"ignore_health": False}))
+        for value in ("no", "off", "0", 0, 2, ""):
+            self.assertFalse(
+                cutils.is_ignore_health_requested({"ignore_health": value})
+            )
+        self.assertFalse(cutils.is_ignore_health_requested({}))
+        self.assertFalse(cutils.is_ignore_health_requested(None))
+
     @mock.patch.object(
         subcloud_manager.SubcloudManager, "_create_backup_overrides_file"
     )
