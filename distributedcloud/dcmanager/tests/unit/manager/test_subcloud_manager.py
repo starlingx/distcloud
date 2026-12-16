@@ -37,6 +37,7 @@ import yaml
 import mock
 import netaddr
 from oslo_concurrency import lockutils
+from oslo_messaging import RemoteError
 from oslo_utils import timeutils
 from oslo_utils import uuidutils
 from tsconfig.tsconfig import SW_VERSION
@@ -4596,6 +4597,18 @@ class TestSubcloudBackupRestore(BaseTestSubcloudManager):
             "26.10/subcloud1_platform_backup_20260101.tgz"
         )
 
+    def _mock_simplex_bootstrap_values(self):
+        """Mock the bootstrap values of a simplex subcloud
+
+        The auto and factory restore validation checks the system mode
+        """
+        mock_get_bootstrap_values = self._mock_object(
+            subcloud_manager.utils, "get_bootstrap_values"
+        )
+        mock_get_bootstrap_values.return_value = {
+            "system_mode": consts.SYSTEM_MODE_SIMPLEX
+        }
+
     @mock.patch.object(
         subcloud_manager.SubcloudManager, "_run_subcloud_backup_restore_playbook"
     )
@@ -4839,6 +4852,7 @@ class TestSubcloudBackupRestore(BaseTestSubcloudManager):
         self.mock_run_subcloud_install.return_value = (True, mock.MagicMock())
         mock_run_restore_playbook.return_value = True
         mock_get_sel.return_value = "12345"
+        self._mock_simplex_bootstrap_values()
 
         values = copy.copy(FAKE_BACKUP_RESTORE_LOAD_WITH_INSTALL)
         values["factory"] = True
@@ -4881,6 +4895,39 @@ class TestSubcloudBackupRestore(BaseTestSubcloudManager):
         self.assertEqual(
             consts.DEPLOY_STATE_PRE_RESTORE, updated_subcloud.deploy_status
         )
+
+    @mock.patch.object(subcloud_manager.SubcloudManager, "_restore_subcloud_backup")
+    def test_backup_restore_factory_restore_failed_allows_factory_restore(
+        self, mock_restore_subcloud_backup
+    ):
+        mock_restore_subcloud_backup.return_value = (self.subcloud, True)
+        self._mock_simplex_bootstrap_values()
+        db_api.subcloud_update(
+            self.ctx,
+            self.subcloud.id,
+            data_install=self.data_install,
+            deploy_status=consts.DEPLOY_STATE_FACTORY_RESTORE_FAILED,
+            management_state=dccommon_consts.MANAGEMENT_UNMANAGED,
+        )
+        values = copy.copy(FAKE_BACKUP_RESTORE_LOAD_WITH_INSTALL)
+        values["factory"] = True
+        values["with_install"] = True
+        self.sm.restore_subcloud_backups(self.ctx, payload=values)
+        mock_restore_subcloud_backup.assert_called_once()
+
+    @mock.patch.object(subcloud_manager.SubcloudManager, "_restore_subcloud_backup")
+    def test_backup_restore_factory_restore_failed_rejects_non_factory(
+        self, mock_restore_subcloud_backup
+    ):
+        db_api.subcloud_update(
+            self.ctx,
+            self.subcloud.id,
+            data_install=self.data_install,
+            deploy_status=consts.DEPLOY_STATE_FACTORY_RESTORE_FAILED,
+            management_state=dccommon_consts.MANAGEMENT_UNMANAGED,
+        )
+        self.sm.restore_subcloud_backups(self.ctx, payload=self.values)
+        mock_restore_subcloud_backup.assert_not_called()
 
     def test_compose_backup_restore_command_with_ipmi_sel_monitoring(self):
         inventory_file = f"{ANS_PATH}/{self.subcloud.name}_inventory.yml"
@@ -6111,6 +6158,46 @@ class TestRestoreSubcloudBackup(BaseTestSubcloudManager):
 
         return payload
 
+    def _restore_with_prep_error(self, restore_mode):
+        self._mock_object(
+            subcloud_manager.SubcloudManager, "_resolve_bootstrap_address"
+        ).side_effect = exceptions.RestorePreparationError(details="prep failed")
+        payload = self._create_payload(restore_mode=restore_mode)
+        result = self.sm._restore_subcloud_backup(self.ctx, payload, self.subcloud)
+        self.assertFalse(result[1])
+        return db_api.subcloud_get(self.ctx, self.subcloud.id)
+
+    def test_restore_subcloud_backup_factory_prep_failure_status(self):
+        """A factory restore preparation failure is factory-restore-prep-failed"""
+        subcloud = self._restore_with_prep_error("factory")
+        self.assertEqual(
+            consts.DEPLOY_STATE_FACTORY_RESTORE_PREP_FAILED, subcloud.deploy_status
+        )
+
+    def test_restore_subcloud_backup_non_factory_prep_failure_status(self):
+        """A non-factory restore preparation failure is restore-prep-failed"""
+        subcloud = self._restore_with_prep_error(None)
+        self.assertEqual(
+            consts.DEPLOY_STATE_RESTORE_PREP_FAILED, subcloud.deploy_status
+        )
+
+    def test_restore_subcloud_backup_factory_install_failed_status(self):
+        """A factory restore install failure uses its own failed status"""
+        self.mock_run_install.return_value = (False, mock.MagicMock())
+        # SEL event monitoring needs a real BMC query, so disable it
+        payload = self._create_payload(
+            restore_mode="factory", ipmi_sel_monitoring=False
+        )
+
+        result = self.sm._restore_subcloud_backup(self.ctx, payload, self.subcloud)
+
+        self.assertFalse(result[1])
+        self.mock_run_install.assert_called_once()
+        self.assertEqual(
+            consts.DEPLOY_STATE_FACTORY_RESTORE_INSTALL_FAILED,
+            self.mock_run_install.call_args.kwargs["failed_deploy_status"],
+        )
+
     def test_restore_subcloud_backup_ipmi_sel_monitoring_disabled_factory(self):
         """Test factory restore with ipmi_sel_event_monitoring disabled"""
         payload = self._create_payload(
@@ -6267,10 +6354,11 @@ class TestRestoreSubcloudBackup(BaseTestSubcloudManager):
         # Verify failure is returned
         self.assertEqual(result, (self.subcloud, False))
 
-        # Verify deploy status was updated to DEPLOY_STATE_RESTORE_PREP_FAILED
+        # The default payload is a factory restore
         updated_subcloud = db_api.subcloud_get_by_name(self.ctx, self.subcloud.name)
         self.assertEqual(
-            consts.DEPLOY_STATE_RESTORE_PREP_FAILED, updated_subcloud.deploy_status
+            consts.DEPLOY_STATE_FACTORY_RESTORE_PREP_FAILED,
+            updated_subcloud.deploy_status,
         )
 
     @mock.patch("dcmanager.common.utils.subprocess.run")
@@ -6968,6 +7056,15 @@ class TestExecuteInstallPreRestore(BaseTestRestoreHelpers):
 
         self.assertTrue(self.restore_ctx.defer_install_cleanup_on_success)
 
+    def test_execute_install_pre_restore_auto_no_failed_deploy_status(self):
+        """Test that an auto restore install failure keeps the install status"""
+        self.restore_ctx.restore_mode.auto_restore_mode = "auto"
+        self.mock_run_install.return_value = (False, mock.MagicMock())
+        self.assertFalse(self._execute_install())
+        self.assertIsNone(
+            self.mock_run_install.call_args.kwargs["failed_deploy_status"]
+        )
+
     def test_execute_install_pre_restore_install_failure(self):
         """Test that install failure returns False"""
         self.mock_run_install.return_value = (False, mock.MagicMock())
@@ -6979,6 +7076,24 @@ class TestExecuteInstallPreRestore(BaseTestRestoreHelpers):
         self.mock_get_vault.side_effect = Exception("Vault error")
 
         self.assertRaises(exceptions.RestorePreparationError, self._execute_install)
+
+    def test_execute_install_pre_restore_dcorch_subcloud_not_found(self):
+        """Test that a subcloud missing in dcorch does not fail the install"""
+        self.mock_dcorch_api().update_subcloud_version.side_effect = RemoteError(
+            exc_type="SubcloudNotFound", value="Subcloud not found"
+        )
+
+        self.assertTrue(self._execute_install())
+        self.mock_run_install.assert_called_once()
+
+    def test_execute_install_pre_restore_dcorch_other_remote_error(self):
+        """Test that other dcorch remote errors fail the preparation"""
+        self.mock_dcorch_api().update_subcloud_version.side_effect = RemoteError(
+            exc_type="SomeOtherError", value="Some other error"
+        )
+
+        self.assertRaises(exceptions.RestorePreparationError, self._execute_install)
+        self.mock_run_install.assert_not_called()
 
 
 class TestExecuteRestorePlaybook(BaseTestRestoreHelpers):

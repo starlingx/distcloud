@@ -1310,10 +1310,13 @@ class SubcloudManager(manager.Manager):
             "bootstrap_address", {}
         )
 
+        # The restore mode(auto, factory etc.) is expected be validated as well
+        auto_restore_mode = self._determine_restore_mode(payload).auto_restore_mode
         restore_subclouds, invalid_subclouds = self._validate_subclouds_for_backup(
             subclouds,
             "restore",
             bootstrap_address_dict,
+            auto_restore_mode=auto_restore_mode,
         )
 
         if restore_subclouds:
@@ -2258,6 +2261,7 @@ class SubcloudManager(manager.Manager):
         operation,
         bootstrap_address_dict=None,
         local_delete=False,
+        auto_restore_mode=None,
     ):
         valid_subclouds = []
         invalid_subclouds = []
@@ -2268,6 +2272,7 @@ class SubcloudManager(manager.Manager):
                     operation,
                     subcloud,
                     bootstrap_address_dict,
+                    auto_restore_mode=auto_restore_mode,
                     local_delete=local_delete,
                 ):
                     is_valid = True
@@ -3330,9 +3335,26 @@ class SubcloudManager(manager.Manager):
 
             # Notify dcorch of the software version update
             if subcloud.software_version != software_version:
-                self.dcorch_rpc_client.update_subcloud_version(
-                    context, subcloud.region_name, software_version
-                )
+                try:
+                    self.dcorch_rpc_client.update_subcloud_version(
+                        context, subcloud.region_name, software_version
+                    )
+                except RemoteError as ex:
+                    # A subcloud whose enroll failed before the real region
+                    # name was retrieved was never added to dcorch, so
+                    # there is no record to update.
+                    # The dcorch exception is not deserialized because the
+                    # RPC transport does not allow its module as a remote
+                    # exception module, so it arrives as a RemoteError and
+                    # can only be identified by the class name in exc_type.
+                    if ex.exc_type != "SubcloudNotFound":
+                        raise
+                    LOG.warning(
+                        "Subcloud %s (region %s) is not present in dcorch, "
+                        "skipping the software version update",
+                        subcloud.name,
+                        subcloud.region_name,
+                    )
 
             # For factory restore, the kickstart stored inside the subcloud is used
             kickstart_uri = None
@@ -3415,6 +3437,11 @@ class SubcloudManager(manager.Manager):
                 include_paths,
                 kickstart_uri,
                 restore_ctx.defer_install_cleanup_on_success,
+                failed_deploy_status=(
+                    consts.DEPLOY_STATE_FACTORY_RESTORE_INSTALL_FAILED
+                    if restore_mode.auto_restore_mode == "factory"
+                    else None
+                ),
             )
 
             restore_ctx.install_instance = install_instance
@@ -3481,6 +3508,23 @@ class SubcloudManager(manager.Manager):
         if restore_ctx.network_reconfig_instance:
             restore_ctx.network_reconfig_instance.cleanup()
 
+    @staticmethod
+    def _restore_failed_status(restore_mode: RestoreMode, default: str) -> str:
+        """Return the deploy status of a failed restore.
+
+        A failed factory restore gets the factory counterpart of the status,
+        so that only another factory restore is allowed on the subcloud.
+
+        :param restore_mode: The restore mode of the request
+        :param default: The deploy status of a failed non-factory restore,
+            restore-prep-failed or restore-failed
+        """
+        if restore_mode.auto_restore_mode != "factory":
+            return default
+        if default == consts.DEPLOY_STATE_RESTORE_PREP_FAILED:
+            return consts.DEPLOY_STATE_FACTORY_RESTORE_PREP_FAILED
+        return consts.DEPLOY_STATE_FACTORY_RESTORE_FAILED
+
     def _restore_subcloud_backup(
         self, context, payload: dict, subcloud: Subcloud
     ) -> tuple[Subcloud, bool]:
@@ -3510,9 +3554,9 @@ class SubcloudManager(manager.Manager):
             error_description=consts.ERROR_DESC_EMPTY,
         )
 
-        try:
-            restore_mode = self._determine_restore_mode(payload)
+        restore_mode = self._determine_restore_mode(payload)
 
+        try:
             bootstrap_address = self._resolve_bootstrap_address(payload, subcloud)
 
             restore_ctx = self._prepare_restore_files(
@@ -3558,7 +3602,9 @@ class SubcloudManager(manager.Manager):
             db_api.subcloud_update(
                 context,
                 subcloud.id,
-                deploy_status=consts.DEPLOY_STATE_RESTORE_PREP_FAILED,
+                deploy_status=self._restore_failed_status(
+                    restore_mode, consts.DEPLOY_STATE_RESTORE_PREP_FAILED
+                ),
                 error_description=str(e)[0 : consts.ERROR_DESCRIPTION_LENGTH],
             )
             LOG.exception(
@@ -4029,7 +4075,9 @@ class SubcloudManager(manager.Manager):
                 restore_ctx.log_file,
                 exception=e,
                 stage=consts.DEPLOY_STATE_RESTORING,
-                deploy_status=consts.DEPLOY_STATE_RESTORE_FAILED,
+                deploy_status=self._restore_failed_status(
+                    restore_ctx.restore_mode, consts.DEPLOY_STATE_RESTORE_FAILED
+                ),
             )
             LOG.error(msg)
             return False
@@ -4167,6 +4215,7 @@ class SubcloudManager(manager.Manager):
         include_paths: Optional[list] = None,
         kickstart_uri: Optional[str] = None,
         defer_cleanup_on_success: bool = False,
+        failed_deploy_status: Optional[str] = None,
     ) -> tuple[bool, Optional[SubcloudInstall]]:
         """Execute remote installation of a subcloud.
 
@@ -4183,6 +4232,8 @@ class SubcloudManager(manager.Manager):
         :param include_paths: Additional file paths to be included in the miniboot.iso
         :param kickstart_uri: URI for kickstart file override
         :param defer_cleanup_on_success: Skip cleanup after successful install
+        :param failed_deploy_status: Deploy status to set when the install
+        fails, instead of pre-install-failed and install-failed
         :returns: Tuple of (success boolean, SubcloudInstall instance or None)
         """
         software_version = str(payload["software_version"])
@@ -4220,7 +4271,9 @@ class SubcloudManager(manager.Manager):
             db_api.subcloud_update(
                 context,
                 subcloud.id,
-                deploy_status=consts.DEPLOY_STATE_PRE_INSTALL_FAILED,
+                deploy_status=(
+                    failed_deploy_status or consts.DEPLOY_STATE_PRE_INSTALL_FAILED
+                ),
             )
             if install:
                 install.cleanup(software_version)
@@ -4243,7 +4296,9 @@ class SubcloudManager(manager.Manager):
                 log_file,
                 exception=e,
                 stage=consts.DEPLOY_STATE_INSTALLING,
-                deploy_status=consts.DEPLOY_STATE_INSTALL_FAILED,
+                deploy_status=(
+                    failed_deploy_status or consts.DEPLOY_STATE_INSTALL_FAILED
+                ),
             )
             LOG.error(msg)
             install.cleanup(software_version)

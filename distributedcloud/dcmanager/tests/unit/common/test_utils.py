@@ -1044,6 +1044,71 @@ class TestIsValidForBackupRestoreVcsrBmc(DCManagerTestCase):
         )
 
 
+class TestIsValidForBackupRestoreNotInDcorch(DCManagerTestCase):
+    """Tests restoring a subcloud that is missing in the dcorch database."""
+
+    def setUp(self):
+        super().setUp()
+        self.subcloud = fake_subcloud.create_fake_subcloud(self.ctx)
+        self.subcloud = db_api.subcloud_update(
+            self.ctx,
+            self.subcloud.id,
+            management_state=dccommon_consts.MANAGEMENT_UNMANAGED,
+        )
+        self.mock_get_bootstrap_values = self._mock_object(
+            utils, "get_bootstrap_values"
+        )
+        self.mock_get_bootstrap_values.return_value = {
+            "system_mode": consts.SYSTEM_MODE_SIMPLEX
+        }
+
+    def _validate(self, auto_restore_mode):
+        return utils._is_valid_for_backup_restore(
+            self.subcloud,
+            {self.subcloud.name: "10.0.0.50"},
+            auto_restore_mode=auto_restore_mode,
+        )
+
+    def _set_deploy_status(self, deploy_status):
+        self.subcloud = db_api.subcloud_update(
+            self.ctx, self.subcloud.id, deploy_status=deploy_status
+        )
+
+    def test_failed_states_block_non_factory_restore(self):
+        failed_states = (
+            consts.ENROLL_FAILED_DEPLOY_STATES
+            + consts.FACTORY_RESTORE_FAILED_DEPLOY_STATES
+        )
+        for deploy_status in failed_states:
+            self._set_deploy_status(deploy_status)
+            for auto_restore_mode in (None, "auto"):
+                with self.subTest(
+                    deploy_status=deploy_status,
+                    auto_restore_mode=auto_restore_mode,
+                ):
+                    ex = self.assertRaises(
+                        exceptions.ValidateFail,
+                        self._validate,
+                        auto_restore_mode,
+                    )
+                    self.assertIn("only the factory restore", str(ex))
+
+    def test_failed_states_allow_factory_restore(self):
+        failed_states = (
+            consts.ENROLL_FAILED_DEPLOY_STATES
+            + consts.FACTORY_RESTORE_FAILED_DEPLOY_STATES
+        )
+        for deploy_status in failed_states:
+            self._set_deploy_status(deploy_status)
+            with self.subTest(deploy_status=deploy_status):
+                self.assertTrue(self._validate("factory"))
+
+    def test_other_states_allow_non_factory_restore(self):
+        self._set_deploy_status(consts.DEPLOY_STATE_RESTORE_FAILED)
+        self.assertTrue(self._validate(None))
+        self.assertTrue(self._validate("auto"))
+
+
 class TestValidateRestoreOnFactoryInstall(DCManagerTestCase):
     """Tests for the on_site parameter of validate_restore_on_factory_install."""
 
