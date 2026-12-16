@@ -40,7 +40,9 @@ from fm_api import fm_api
 import keyring
 import netaddr
 from oslo_config import cfg
+from oslo_db import exception as db_exc
 from oslo_log import log as logging
+from oslo_messaging import MessagingException
 from oslo_messaging import RemoteError
 from oslo_messaging import rpc as oslo_message_rpc
 from oslo_utils import timeutils
@@ -3508,6 +3510,69 @@ class SubcloudManager(manager.Manager):
         if restore_ctx.network_reconfig_instance:
             restore_ctx.network_reconfig_instance.cleanup()
 
+    def _reconcile_subcloud_region_name(
+        self, context, subcloud: Subcloud, bootstrap_address: str
+    ) -> None:
+        """Correct the region name of a factory restored subcloud.
+
+        A subcloud that failed to enroll before its real region name was
+        retrieved is never added to the dcorch database, and its stored
+        region name may be wrong. After the factory restore, read the real
+        region name from the subcloud. If it matches the stored one, nothing
+        is changed. Otherwise, correct it in the dcmanager database and add
+        the subcloud to the dcorch database.
+
+        :param context: The request context
+        :param subcloud: The restored subcloud object
+        :param bootstrap_address: The subcloud OAM address
+        :raises RestoreFinalizationError: If the subcloud can't be added to
+            dcorch
+        """
+        try:
+            endpoint = "https://" + utils.format_address(bootstrap_address) + ":6385"
+            new_region = utils.get_region_name(endpoint)
+            if new_region == subcloud.region_name:
+                return
+            LOG.info(
+                "Correcting region name of subcloud %s from %s to %s",
+                subcloud.name,
+                subcloud.region_name,
+                new_region,
+            )
+            subcloud = db_api.subcloud_update(
+                context, subcloud.id, region_name=new_region
+            )
+            LOG.info(
+                "Adding subcloud %s (region %s) to dcorch",
+                subcloud.name,
+                subcloud.region_name,
+            )
+            self.dcorch_rpc_client.add_subcloud(
+                context,
+                subcloud.region_name,
+                subcloud.software_version,
+                subcloud.management_start_ip,
+            )
+        # MessagingException: the dcorch RPC calls failed, either with an
+        # error raised by dcorch (RemoteError) or with no reply
+        # (MessagingTimeout).
+        # DCManagerException: the region name could not be read from the
+        # subcloud (NotFound, ServiceUnavailable).
+        # DBError: the dcmanager database update failed, e.g. the corrected
+        # region name is already used by another subcloud (DBDuplicateEntry)
+        # or the database connection was lost.
+        except (
+            MessagingException,
+            exceptions.DCManagerException,
+            db_exc.DBError,
+        ) as e:
+            raise exceptions.RestoreFinalizationError(
+                details=(
+                    "Restore playbook completed but the subcloud could not be "
+                    f"added to dcorch: {e}"
+                )
+            ) from e
+
     @staticmethod
     def _restore_failed_status(restore_mode: RestoreMode, default: str) -> str:
         """Return the deploy status of a failed restore.
@@ -3594,9 +3659,17 @@ class SubcloudManager(manager.Manager):
                 if not install_success:
                     return subcloud, False
 
-            return self._execute_restore_playbook(
+            subcloud, success = self._execute_restore_playbook(
                 context, payload, subcloud, restore_ctx
             )
+
+            # A factory restored subcloud may have failed to enroll, in which
+            # case its stored region name is wrong and it is missing in dcorch.
+            if success and restore_mode.auto_restore_mode == "factory":
+                self._reconcile_subcloud_region_name(
+                    context, subcloud, bootstrap_address
+                )
+            return subcloud, success
 
         except exceptions.RestorePreparationError as e:
             db_api.subcloud_update(
@@ -3610,6 +3683,18 @@ class SubcloudManager(manager.Manager):
             LOG.exception(
                 f"Failed to prepare subcloud {subcloud.name} for backup restore"
             )
+            return subcloud, False
+
+        except exceptions.RestoreFinalizationError as e:
+            db_api.subcloud_update(
+                context,
+                subcloud.id,
+                deploy_status=self._restore_failed_status(
+                    restore_mode, consts.DEPLOY_STATE_RESTORE_FAILED
+                ),
+                error_description=str(e)[0 : consts.ERROR_DESCRIPTION_LENGTH],
+            )
+            LOG.exception(f"Failed to finalize the restore of subcloud {subcloud.name}")
             return subcloud, False
 
         finally:

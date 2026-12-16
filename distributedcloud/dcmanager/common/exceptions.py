@@ -344,6 +344,12 @@ class RestorePreparationError(DCManagerException):
     message = "Restore preparation failed: %(details)s"
 
 
+class RestoreFinalizationError(DCManagerException):
+    """Exception raised when the steps after the restore playbook fail."""
+
+    message = "Restore finalization failed: %(details)s"
+
+
 class NetworkReconfigFailedException(DCManagerException):
     message = _("Failed to reconfigure routes or endpoint map to subcloud %(subcloud)s")
 
