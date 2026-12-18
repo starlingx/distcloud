@@ -263,6 +263,7 @@ class SubcloudBackupController(object):
         local_delete: bool = False,
         requires_bmc: bool = False,
         bmc_reachable_by_id: Optional[dict[int, dccommon_utils.BmcProbeResult]] = None,
+        ignore_health: bool = False,
     ) -> list[Subcloud]:
         """Validate the subcloud according to the operation
 
@@ -284,6 +285,7 @@ class SubcloudBackupController(object):
         Args:
             request_entity (namedtuple): Request entity
             operation (string): Subcloud backup operation
+            ignore_health (bool): Skip the health check of backup create
         """
         subclouds = request_entity.subclouds
         error_msg = _("Subcloud(s) must be in a valid state for backup %s." % operation)
@@ -316,6 +318,7 @@ class SubcloudBackupController(object):
                 operation == "create"
                 and has_valid_subclouds
                 and request_entity.type == "subcloud"
+                and not ignore_health
             ):
                 # Check the system health only if the command was issued
                 # to a single subcloud to avoid huge delays.
@@ -475,7 +478,13 @@ class SubcloudBackupController(object):
             )
 
         request_entity = self._read_entity_from_request_params(context, payload)
-        self._validate_subclouds(request_entity, "create")
+        self._validate_subclouds(
+            request_entity,
+            "create",
+            ignore_health=utils.is_ignore_health_requested(
+                payload.get("backup_values")
+            ),
+        )
 
         # Set subcloud/group ID as reference instead of name to ease processing
         payload[request_entity.type] = request_entity.id

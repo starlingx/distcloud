@@ -2458,7 +2458,9 @@ class SubcloudManager(manager.Manager):
     def _backup_subcloud(self, context, payload, subcloud):
         try:
             # Health check validation
-            if not utils.is_subcloud_healthy(
+            if not utils.is_ignore_health_requested(
+                payload.get("backup_values")
+            ) and not utils.is_subcloud_healthy(
                 subcloud.region_name, subcloud_ip=subcloud.management_start_ip
             ):
                 db_api.subcloud_update(
