@@ -7,7 +7,6 @@ export PBR_VERSION = 1.0.0
 ROOT = $(CURDIR)/debian/tmp
 SYSTEMD_DIR = $(ROOT)/usr/lib/systemd/system
 TMP_DIR = $(ROOT)/usr/lib/tmpfiles.d
-OCF_DIR = $(ROOT)/usr/lib/ocf/resource.d/openstack
 SYS_CONF_DIR = $(ROOT)/etc
 BIN_DIR = $(ROOT)/usr/bin
 
@@ -51,16 +50,11 @@ override_dh_install:
 	install -p -D -m 644 files/dcagent.conf $(TMP_DIR)/dcagent.conf
 	install -p -D -m 644 files/dccertmon.conf $(TMP_DIR)/dccertmon.conf
 
-	# install systemd unit files for optional second instance
-	install -p -D -m 644 files/dcdbsync-openstack-api.service $(SYSTEMD_DIR)/dcdbsync-openstack-api.service
 	install -p -D -m 644 files/dcdbsync.conf $(TMP_DIR)/dcdbsync.conf
 
 	install -p -D -m 644 files/distcloud-syslog.conf $(SYS_CONF_DIR)/syslog-ng/conf.d/distcloud.conf
 	install -p -D -m 644 files/distcloud-logrotate.conf $(SYS_CONF_DIR)/logrotate.d/distcloud.conf
 
-	# install ocf scripts
-	install -d -m 755 $(OCF_DIR)
-	install -p -D -m 755 ocf/* $(OCF_DIR)/
 
 	# install dcorch cleaner
 	install -m 755 -D -p files/clean-dcorch $(BIN_DIR)/clean-dcorch
