@@ -210,6 +210,9 @@ DEPLOY_STATE_RESTORE_FAILED = "restore-failed"
 # TODO(gherzmann): Add support for enrolling an existing subcloud
 # that is in the DEPLOY_STATE_FACTORY_RESTORE_COMPLETE state.
 DEPLOY_STATE_FACTORY_RESTORE_COMPLETE = "factory-restore-complete"
+DEPLOY_STATE_FACTORY_RESTORE_PREP_FAILED = "factory-restore-prep-failed"
+DEPLOY_STATE_FACTORY_RESTORE_FAILED = "factory-restore-failed"
+DEPLOY_STATE_FACTORY_RESTORE_INSTALL_FAILED = "factory-restore-install-failed"
 DEPLOY_STATE_PRE_REHOME = "pre-rehome"
 DEPLOY_STATE_PRE_ENROLL = "pre-enroll"
 DEPLOY_STATE_PRE_ENROLL_FAILED = "pre-enroll-failed"
@@ -376,6 +379,24 @@ DEFAULT_PERSISTENT_SIZE = 30000
 # service is being restarted
 PLATFORM_RETRY_MAX_ATTEMPTS = 5
 PLATFORM_RETRY_SLEEP_MILLIS = 5000
+
+# States of a subcloud that failed to enroll. Such a subcloud may be missing
+# in dcorch, so only the factory restore mode is allowed on it.
+ENROLL_FAILED_DEPLOY_STATES = (
+    DEPLOY_STATE_PRE_ENROLL_FAILED,
+    DEPLOY_STATE_ENROLL_FAILED,
+    DEPLOY_STATE_PRE_INIT_ENROLL_FAILED,
+    DEPLOY_STATE_INIT_ENROLL_FAILED,
+)
+
+# States of a subcloud that failed a factory restore. The subcloud may still
+# be the failed-enroll subcloud the factory restore was meant to recover, so
+# only the factory restore mode is allowed on it.
+FACTORY_RESTORE_FAILED_DEPLOY_STATES = (
+    DEPLOY_STATE_FACTORY_RESTORE_PREP_FAILED,
+    DEPLOY_STATE_FACTORY_RESTORE_FAILED,
+    DEPLOY_STATE_FACTORY_RESTORE_INSTALL_FAILED,
+)
 
 # States to reject when processing a subcloud-backup restore request
 INVALID_DEPLOY_STATES_FOR_RESTORE = [

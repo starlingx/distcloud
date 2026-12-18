@@ -1445,6 +1445,22 @@ def _is_valid_for_backup_restore(
                 f"{bootstrap_address_dict[subcloud.name]}"
             )
 
+    # A subcloud that failed to enroll, or failed a factory restore, may be
+    # missing in the dcorch database, so it can only be restored with the
+    # factory restore mode.
+    if (
+        msg is None
+        and auto_restore_mode != "factory"
+        and (
+            subcloud.deploy_status in consts.ENROLL_FAILED_DEPLOY_STATES
+            or subcloud.deploy_status in consts.FACTORY_RESTORE_FAILED_DEPLOY_STATES
+        )
+    ):
+        msg = (
+            f"Subcloud {subcloud.name} is in deploy status "
+            f"{subcloud.deploy_status}, only the factory restore is "
+            "supported."
+        )
     # The supported system mode is a property of the subcloud, not of where its
     # bootstrap address came from, so this is checked independently of the
     # branches above. Otherwise supplying a bootstrap_address in the restore
