@@ -37,6 +37,7 @@ import yaml
 import mock
 import netaddr
 from oslo_concurrency import lockutils
+from oslo_db import exception as db_exc
 from oslo_messaging import RemoteError
 from oslo_utils import timeutils
 from oslo_utils import uuidutils
@@ -4597,6 +4598,13 @@ class TestSubcloudBackupRestore(BaseTestSubcloudManager):
             "26.10/subcloud1_platform_backup_20260101.tgz"
         )
 
+        # A factory restore reads the region name from the subcloud. The
+        # same region name means there is nothing to reconcile.
+        self.mock_get_region_name = self._mock_object(
+            subcloud_manager.utils, "get_region_name"
+        )
+        self.mock_get_region_name.return_value = self.subcloud.region_name
+
     def _mock_simplex_bootstrap_values(self):
         """Mock the bootstrap values of a simplex subcloud
 
@@ -6139,6 +6147,13 @@ class TestRestoreSubcloudBackup(BaseTestSubcloudManager):
             data_install=self.data_install,
         )
 
+        # A factory restore reads the region name from the subcloud. The
+        # same region name means there is nothing to reconcile.
+        self.mock_get_region_name = self._mock_object(
+            subcloud_manager.utils, "get_region_name"
+        )
+        self.mock_get_region_name.return_value = self.subcloud.region_name
+
     def _create_payload(
         self, restore_mode="factory", ipmi_sel_monitoring=True, with_install=True
     ):
@@ -6437,6 +6452,70 @@ class TestRestoreSubcloudBackup(BaseTestSubcloudManager):
         # so the BMC network reconfiguration must not run for on-site.
         mock_reconfigure.assert_not_called()
         self.assertEqual(result, (self.subcloud, True))
+
+    def _restore_and_mock_reconcile(self, restore_mode="factory"):
+        mock_resolve = self._mock_object(
+            subcloud_manager.SubcloudManager, "_resolve_bootstrap_address"
+        )
+        mock_resolve.return_value = "192.168.1.100"
+        mock_reconcile = self._mock_object(
+            subcloud_manager.SubcloudManager, "_reconcile_subcloud_region_name"
+        )
+        # SEL event monitoring needs a real BMC query, so disable it
+        payload = self._create_payload(
+            restore_mode=restore_mode, ipmi_sel_monitoring=False
+        )
+
+        result = self.sm._restore_subcloud_backup(self.ctx, payload, self.subcloud)
+
+        return result, mock_reconcile
+
+    def test_restore_subcloud_backup_reconciles_region_after_restore(self):
+        """The subcloud is reconciled with dcorch after a factory restore"""
+        result, mock_reconcile = self._restore_and_mock_reconcile()
+
+        mock_reconcile.assert_called_once_with(self.ctx, self.subcloud, "192.168.1.100")
+        self.assertEqual(result, (self.subcloud, True))
+
+    def test_restore_subcloud_backup_fails_when_reconcile_fails(self):
+        """The restore fails when the subcloud can't be added to dcorch"""
+        self._mock_object(
+            subcloud_manager.SubcloudManager, "_reconcile_subcloud_region_name"
+        ).side_effect = exceptions.RestoreFinalizationError(
+            details="could not be added to dcorch"
+        )
+        mock_resolve = self._mock_object(
+            subcloud_manager.SubcloudManager, "_resolve_bootstrap_address"
+        )
+        mock_resolve.return_value = "192.168.1.100"
+        payload = self._create_payload(
+            restore_mode="factory", ipmi_sel_monitoring=False
+        )
+
+        result = self.sm._restore_subcloud_backup(self.ctx, payload, self.subcloud)
+
+        self.assertEqual(result, (self.subcloud, False))
+        subcloud = db_api.subcloud_get(self.ctx, self.subcloud.id)
+        self.assertEqual(
+            consts.DEPLOY_STATE_FACTORY_RESTORE_FAILED, subcloud.deploy_status
+        )
+        self.assertIn("could not be added to dcorch", subcloud.error_description)
+
+    def test_restore_subcloud_backup_does_not_reconcile_non_factory_restore(self):
+        """The subcloud is not reconciled with dcorch for other restore modes"""
+        result, mock_reconcile = self._restore_and_mock_reconcile(restore_mode=None)
+
+        mock_reconcile.assert_not_called()
+        self.assertEqual(result, (self.subcloud, True))
+
+    def test_restore_subcloud_backup_does_not_reconcile_region_on_failure(self):
+        """The subcloud is not reconciled with dcorch when the restore fails"""
+        self.mock_run_playbook.return_value = False
+
+        result, mock_reconcile = self._restore_and_mock_reconcile()
+
+        mock_reconcile.assert_not_called()
+        self.assertEqual(result, (self.subcloud, False))
 
 
 class TestDetermineRestoreMode(BaseTestSubcloudManager):
@@ -6826,6 +6905,130 @@ class TestCreateOverridesOnFactoryInstall(BaseTestRestoreHelpers):
         )
 
         self.assertNotIn("bootstrap_interface", override_values)
+
+
+class TestCreateOverridesExpectedRegionName(BaseTestRestoreHelpers):
+    """Test the expected_region_name override of a restore."""
+
+    def setUp(self):
+        super().setUp()
+        self.mock_keyring.get_password.return_value = "testpass"
+        self.mock_create_backup_overrides_file = self._mock_object(
+            subcloud_manager.SubcloudManager, "_create_backup_overrides_file"
+        )
+        self.mock_create_backup_overrides_file.return_value = "overrides_file.yml"
+
+    def _create_overrides(self, auto_restore_mode=None):
+        payload = {
+            "sysadmin_password": "testpass",
+            "local_only": True,
+            "registry_images": False,
+            "software_version": fake_subcloud.FAKE_SOFTWARE_VERSION,
+            "override_values": {},
+        }
+        self.sm._create_overrides_for_backup_or_restore(
+            "restore",
+            payload,
+            self.subcloud.name,
+            auto_restore_mode=auto_restore_mode,
+            subcloud_region_name=self.subcloud.region_name,
+            subcloud=self.subcloud,
+        )
+        return payload["override_values"]
+
+    def test_expected_region_name_is_set(self):
+        override_values = self._create_overrides()
+
+        self.assertEqual(
+            self.subcloud.region_name, override_values["expected_region_name"]
+        )
+
+    def test_expected_region_name_omitted_for_factory_restore(self):
+        override_values = self._create_overrides(auto_restore_mode="factory")
+
+        self.assertNotIn("expected_region_name", override_values)
+
+    def test_expected_region_name_set_after_factory_restore(self):
+        self.subcloud = db_api.subcloud_update(
+            self.ctx,
+            self.subcloud.id,
+            deploy_status=consts.DEPLOY_STATE_FACTORY_RESTORE_COMPLETE,
+        )
+
+        override_values = self._create_overrides()
+
+        self.assertEqual(
+            self.subcloud.region_name, override_values["expected_region_name"]
+        )
+
+
+class TestReconcileSubcloudRegionName(BaseTestRestoreHelpers):
+    """Test class for testing _reconcile_subcloud_region_name method"""
+
+    BOOTSTRAP_ADDRESS = "10.10.10.10"
+    NEW_REGION = "new_region_name"
+
+    def setUp(self):
+        super().setUp()
+        self.old_region = self.subcloud.region_name
+        self.mock_get_region_name = self._mock_object(
+            subcloud_manager.utils, "get_region_name"
+        )
+        self.mock_get_region_name.return_value = self.NEW_REGION
+
+    def _reconcile(self):
+        self.sm._reconcile_subcloud_region_name(
+            self.ctx, self.subcloud, self.BOOTSTRAP_ADDRESS
+        )
+
+    def test_region_name_corrected_and_added_to_dcorch(self):
+        self._reconcile()
+
+        self.mock_get_region_name.assert_called_once_with(
+            f"https://{self.BOOTSTRAP_ADDRESS}:6385"
+        )
+        subcloud = db_api.subcloud_get(self.ctx, self.subcloud.id)
+        self.assertEqual(self.NEW_REGION, subcloud.region_name)
+        self.mock_dcorch_api().add_subcloud.assert_called_once_with(
+            self.ctx,
+            self.NEW_REGION,
+            subcloud.software_version,
+            subcloud.management_start_ip,
+        )
+
+    def test_region_name_unchanged_is_not_reconciled(self):
+        self.mock_get_region_name.return_value = self.old_region
+        update_mock = self._mock_object(subcloud_manager.db_api, "subcloud_update")
+        self._reconcile()
+        update_mock.assert_not_called()
+        self.mock_dcorch_api().add_subcloud.assert_not_called()
+        subcloud = db_api.subcloud_get(self.ctx, self.subcloud.id)
+        self.assertEqual(self.old_region, subcloud.region_name)
+
+    def test_get_region_name_failure_raises(self):
+        self.mock_get_region_name.side_effect = exceptions.ServiceUnavailable()
+
+        self.assertRaises(exceptions.RestoreFinalizationError, self._reconcile)
+
+        subcloud = db_api.subcloud_get(self.ctx, self.subcloud.id)
+        self.assertEqual(self.old_region, subcloud.region_name)
+        self.mock_dcorch_api().add_subcloud.assert_not_called()
+
+    def test_region_name_db_update_failure_raises(self):
+        self._mock_object(subcloud_manager.db_api, "subcloud_update").side_effect = (
+            db_exc.DBDuplicateEntry(columns=["region_name"])
+        )
+
+        self.assertRaises(exceptions.RestoreFinalizationError, self._reconcile)
+
+        self.mock_dcorch_api().add_subcloud.assert_not_called()
+
+    def test_dcorch_add_failure_raises(self):
+        self.mock_dcorch_api().add_subcloud.side_effect = RemoteError(
+            exc_type="SomeOtherError", value="Some other error"
+        )
+
+        self.assertRaises(exceptions.RestoreFinalizationError, self._reconcile)
 
 
 class TestSetupAutoRestoreWithoutInstall(BaseTestRestoreHelpers):
