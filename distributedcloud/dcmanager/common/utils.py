@@ -71,6 +71,9 @@ DC_MANAGER_GRPNAME = "root"
 MAX_LINES_MSG = 10
 REGION_VALUE_CMD = "grep " + consts.OS_REGION_NAME + " /etc/platform/openrc"
 
+# A product release id ends with the release version, e.g. starlingx-26.10.1
+PRODUCT_RELEASE_ID_REGEX = r"\d{2}\.\d{2}\.\d{1,3}$"
+
 ABORT_UPDATE_STATUS = {
     consts.DEPLOY_STATE_INSTALLING: consts.DEPLOY_STATE_ABORTING_INSTALL,
     consts.DEPLOY_STATE_BOOTSTRAPPING: consts.DEPLOY_STATE_ABORTING_BOOTSTRAP,
@@ -1840,51 +1843,6 @@ def get_invalid_metapackages_for_sw_deploy_strategy(
     return invalid
 
 
-def check_version_for_prestage(
-    version: str, software_list: Optional[List[str]] = None
-) -> bool:
-    """Check if version is valid for prestage
-
-    This function checks if a given release version is valid to be prestaged.
-    To determine if the release is valid for prestage, it is compared to the
-    release of the System Controller.
-    If the release is lower than the System Controller release, it is
-    assumed that the release is valid and no further checks are required.
-    For releases equal to or greater than the System Controller release,
-    the state should be deployed.
-
-    Args:
-        version (str): The requested software version
-        software_list (list[dict]): The software list from USM API. If not
-        provided, it will be fetched from the System Controller.
-
-    Returns:
-        bool: `True` if software version is lower than System Controller
-        release or if the software version is deployed on System Controller,
-        otherwise `False`
-
-    """
-
-    # For N release the state must be deployed or deployed-partial, the latter
-    # enabling the prestaging of deployed-partial releases in the subclouds.
-    state_filter = [software_v1.DEPLOYED, software_v1.DEPLOYED_PARTIAL]
-
-    software_list = software_list or _get_system_controller_software_list()
-
-    major_release = get_major_release(version)
-
-    # Remove the state restriction for releases lower than System Controller
-    if major_release < tsc.SW_VERSION:
-        state_filter = []
-
-    installed_releases = get_major_releases(
-        get_systemcontroller_installed_releases_ids(software_list, state=state_filter)
-    )
-
-    # Return False if the version is not found or state is not valid
-    return version in installed_releases
-
-
 def is_software_ready_to_be_prestaged_for_install(software_list, software_version):
     """Check if software is ready to be prestaged for install
 
@@ -1931,20 +1889,136 @@ def get_prestage_reason(payload):
     """Get the prestage reason from payload
 
     This function is used to get the prestage reason from payload checking the
-    for_sw_deploy param.
+    for_sw_deploy_mp and for_sw_deploy params.
 
     Args:
         payload (dict): payload from request
 
     Returns:
+        str: for_sw_deploy_mp if that param is present on payload
         str: for_sw_deploy if param is present on payload
         str: for_install if param is absent (default)
 
     """
+    if is_true(payload.get(consts.PRESTAGE_FOR_SW_DEPLOY_MP)):
+        return consts.PRESTAGE_FOR_SW_DEPLOY_MP
+
     if payload.get(consts.PRESTAGE_FOR_SW_DEPLOY):
         return consts.PRESTAGE_FOR_SW_DEPLOY
 
     return consts.PRESTAGE_FOR_INSTALL
+
+
+def is_prestage_with_componentization(payload) -> bool:
+    """True for for_sw_deploy and for_sw_deploy_mp prestage"""
+    return get_prestage_reason(payload) in (
+        consts.PRESTAGE_FOR_SW_DEPLOY,
+        consts.PRESTAGE_FOR_SW_DEPLOY_MP,
+    )
+
+
+def is_true(value) -> bool:
+    """True for a boolean True or a 'true'/'t' string (any case)
+
+    The prestage payload holds a bool when it comes from the subcloud API and
+    a string when it comes from the strategy API, so both forms are accepted.
+    """
+    if isinstance(value, str):
+        return value.lower() in ("true", "t")
+    return value is True
+
+
+def normalize_prestage_mp_payload(payload: dict) -> Optional[str]:
+    """Validate and normalize the for_sw_deploy_mp prestage parameters.
+
+    For for_sw_deploy_mp the payload must have a release_id (a product release
+    id such as starlingx-26.10.1) and exactly one of metapackage_overrides or
+    pre_upgrade_deploy, as 'software deploy prestage' requires. On success the
+    payload holds:
+      - for_sw_deploy_mp: "true", as for_sw_deploy in the payload
+      - release: the MM.mm major of release_id
+      - metapackage_overrides: a list (may be empty)
+      - pre_upgrade_deploy: a bool
+
+    Does nothing for other prestage reasons.
+
+    Returns:
+        str: an error message, or None if the payload is valid.
+    """
+    if not is_true(payload.get(consts.PRESTAGE_FOR_SW_DEPLOY_MP)):
+        return None
+
+    if is_true(payload.get(consts.PRESTAGE_FOR_INSTALL)) or is_true(
+        payload.get(consts.PRESTAGE_FOR_SW_DEPLOY)
+    ):
+        return "for_sw_deploy_mp cannot be combined with for_install or for_sw_deploy."
+
+    release_id = payload.get(consts.PRESTAGE_RELEASE_ID)
+    if not release_id:
+        return "release_id is required for for_sw_deploy_mp."
+    major = get_major_release(release_id)
+    if not major or not re.search(PRODUCT_RELEASE_ID_REGEX, release_id):
+        return (
+            f"Invalid release_id {release_id}. A product release id such as "
+            "starlingx-26.10.1 is required."
+        )
+
+    overrides = payload.get(consts.PRESTAGE_METAPACKAGE_OVERRIDES) or []
+    if isinstance(overrides, str):
+        overrides = overrides.replace(",", " ").split()
+    pre_upgrade_deploy = is_true(payload.get(consts.PRESTAGE_PRE_UPGRADE_DEPLOY))
+    if bool(overrides) == pre_upgrade_deploy:
+        return (
+            "Exactly one of metapackage_overrides or pre_upgrade_deploy is "
+            "required for for_sw_deploy_mp."
+        )
+
+    payload.update(
+        {
+            consts.PRESTAGE_FOR_SW_DEPLOY_MP: "true",
+            # The client rejects --release with --for-sw-deploy-mp, so release
+            # is always the major of release_id: overwrite it, do not compare.
+            consts.PRESTAGE_REQUEST_RELEASE: major,
+            consts.PRESTAGE_METAPACKAGE_OVERRIDES: overrides,
+            consts.PRESTAGE_PRE_UPGRADE_DEPLOY: pre_upgrade_deploy,
+        }
+    )
+    return None
+
+
+def _validate_prestage_sw_deploy_version(software_version, subcloud):
+    """Validate the release of a for_sw_deploy or for_sw_deploy_mp prestage
+
+    The prestage content comes from the dc-vault, not from the System
+    Controller software list. The only restriction is that the requested
+    major release cannot be above the System Controller major release.
+
+    Returns:
+        str: an error message, or None if the release is valid
+    """
+    # 22.12 version is not supported for software deploy
+    if software_version < consts.SOFTWARE_VERSION_24_09:
+        return (
+            "The requested software version is not supported, "
+            "cannot prestage for software deploy."
+        )
+
+    if software_version > tsc.SW_VERSION:
+        return (
+            f"The requested software version ({software_version}) is higher "
+            f"than the system controller software version ({tsc.SW_VERSION}), "
+            "cannot prestage for software deploy."
+        )
+
+    # for-sw-deploy prestage we don't want to prestage an N-1 release to an N
+    # subcloud
+    if subcloud and software_version < subcloud.software_version:
+        return (
+            f"The requested software version ({software_version}) is lower than "
+            f"the current subcloud software version ({subcloud.software_version})."
+        )
+
+    return None
 
 
 def get_validated_sw_version_for_prestage(
@@ -1982,8 +2056,8 @@ def get_validated_sw_version_for_prestage(
             - str: The second element represents a message in case of error.
 
     """
-    for_sw_deploy = get_prestage_reason(payload) == consts.PRESTAGE_FOR_SW_DEPLOY
-    for_install = not for_sw_deploy
+    prestage_reason = get_prestage_reason(payload)
+    for_install = prestage_reason == consts.PRESTAGE_FOR_INSTALL
     software_version = payload.get(consts.PRESTAGE_REQUEST_RELEASE)
     subcloud = {} if subcloud is None else subcloud
 
@@ -2003,31 +2077,15 @@ def get_validated_sw_version_for_prestage(
         system_controller_sw_list = _get_system_controller_software_list()
 
     # Check for deploy release param
-    if for_sw_deploy:
-        # 22.12 version is not supported for software deploy
-        if software_version < consts.SOFTWARE_VERSION_24_09:
-            return None, (
-                "The requested software version is not supported, "
-                "cannot prestage for software deploy."
-            )
+    if prestage_reason == consts.PRESTAGE_FOR_SW_DEPLOY:
+        error = _validate_prestage_sw_deploy_version(software_version, subcloud)
+        if error:
+            return None, error
 
-        # Ensures that the requested release version exists within the
-        # System Controller software list according to the deploy criteria.
-        if not check_version_for_prestage(
-            software_version, software_list=system_controller_sw_list
-        ):
-            return None, (
-                "The requested software version not found or not deployed in "
-                "the system controller, cannot prestage for software deploy."
-            )
-
-        # for-sw-deploy prestage we don't want to prestage an N-1 release to an N
-        # subcloud
-        if subcloud and software_version < subcloud.software_version:
-            return None, (
-                f"The requested software version ({software_version}) is lower than "
-                f"the current subcloud software version ({subcloud.software_version})."
-            )
+    elif prestage_reason == consts.PRESTAGE_FOR_SW_DEPLOY_MP:
+        error = _validate_prestage_sw_deploy_version(software_version, subcloud)
+        if error:
+            return None, error
 
     else:
         # Check for install release param
@@ -2712,6 +2770,26 @@ def get_formatted_release_list(
             filtered_software_list.append(release_info)
 
     return filtered_software_list
+
+
+def get_release_state_records(software_list: list = None) -> list:
+    """Get the '<release_id>:<state>' record of every release.
+
+    The records are the same as the ones the prestage-sw-deploy role builds
+    from 'software list' on the system controller, so the role can use them
+    instead of running the command for each subcloud. All the releases are
+    included, whatever their major and state.
+
+    :param software_list: list of software releases. If None, returns an empty list.
+
+    :returns: list of records, for example
+              ["starlingx-25.09.0:deployed", "starlingx-25.09.1:available"]
+    """
+    return [
+        "{}:{}".format(release["release_id"], release["state"].lower())
+        for release in software_list or []
+        if re.search(PRODUCT_RELEASE_ID_REGEX, release["release_id"])
+    ]
 
 
 # Feature: Subcloud Name Reconfiguration

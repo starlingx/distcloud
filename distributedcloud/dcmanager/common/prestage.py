@@ -416,6 +416,17 @@ def prestage_packages(context, subcloud, payload, reason):
     if software_list:
         extra_vars[consts.PRESTAGE_SYSTEM_CONTROLLER_SW_LIST] = software_list
 
+    # Metapackage deployment: 'software deploy prestage <release_id>' with
+    # either the metapackage overrides or --pre-upgrade-deploy
+    if reason == consts.PRESTAGE_FOR_SW_DEPLOY_MP:
+        extra_vars[consts.PRESTAGE_RELEASE_ID] = payload.get(consts.PRESTAGE_RELEASE_ID)
+        if payload.get(consts.PRESTAGE_PRE_UPGRADE_DEPLOY):
+            extra_vars[consts.PRESTAGE_PRE_UPGRADE_DEPLOY] = True
+        else:
+            extra_vars[consts.PRESTAGE_METAPACKAGE_OVERRIDES] = payload.get(
+                consts.PRESTAGE_METAPACKAGE_OVERRIDES
+            )
+
     ostree_mount.validate_ostree_iso_mount(software_version)
 
     _run_ansible(
@@ -468,7 +479,7 @@ def prestage_images(context, subcloud, payload, reason):
         LOG.debug("prestage images list file: %s", image_list_file)
     else:
         LOG.debug("prestage images list file does not exist")
-        if reason == consts.PRESTAGE_FOR_SW_DEPLOY:
+        if reason in (consts.PRESTAGE_FOR_SW_DEPLOY, consts.PRESTAGE_FOR_SW_DEPLOY_MP):
             LOG.info(
                 f"Images prestage is skipped for {subcloud.name} as "
                 f"the prestage images list for release {software_version} "

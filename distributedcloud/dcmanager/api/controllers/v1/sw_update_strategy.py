@@ -564,6 +564,9 @@ class SwUpdateStrategyController(object):
             if strategy_type == consts.SW_UPDATE_TYPE_SOFTWARE:
                 utils.validate_software_strategy(payload)
             elif strategy_type == consts.SW_UPDATE_TYPE_PRESTAGE:
+                error = utils.normalize_prestage_mp_payload(payload)
+                if error:
+                    pecan.abort(400, _(error))
                 prestaged_sw_version, message = (
                     utils.get_validated_sw_version_for_prestage(payload)
                 )

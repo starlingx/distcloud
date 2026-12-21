@@ -7,6 +7,7 @@
 import base64
 import builtins
 import copy
+import json
 import os
 import threading
 
@@ -164,8 +165,8 @@ class TestPrestagePreCheckState(TestPrestage):
 
         mock_read_from_cache.return_value = FAKE_REGION_ONE_RELEASE_PRESTAGED
         expected_software_list = [
-            "|starlingx-25.09.0|True|deployed|",
-            "|starlingx-25.09.1|False|deployed|",
+            "starlingx-25.09.0:deployed",
+            "starlingx-25.09.1:deployed",
         ]
 
         extra_args = copy.copy(REQUIRED_EXTRA_ARGS)
@@ -187,8 +188,12 @@ class TestPrestagePackagesState(TestPrestage):
         self._setup_strategy_step(consts.STRATEGY_STATE_PRESTAGE_PACKAGES)
 
         self._mock_object(builtins, "open")
-        self._mock_object(AnsiblePlaybook, "run_playbook")
+        self.mock_run_playbook = self._mock_object(AnsiblePlaybook, "run_playbook")
         self._mock_object(ostree_mount, "validate_ostree_iso_mount")
+
+    def _playbook_extra_vars(self):
+        command = self.mock_run_playbook.call_args[0][1]
+        return json.loads(command[command.index("--extra-vars") + 1])
 
     def test_prestage_package_succeeds(self):
         """Test prestage package succeeds"""
@@ -206,6 +211,50 @@ class TestPrestagePackagesState(TestPrestage):
         extra_args["prestage-software-version"] = "22.3"
 
         self._setup_and_assert(consts.STRATEGY_STATE_PRESTAGE_IMAGES, extra_args, True)
+
+    def test_prestage_package_for_sw_deploy_mp_with_overrides(self):
+        """Test prestage package passes the metapackage overrides to the playbook"""
+
+        extra_args = copy.copy(REQUIRED_EXTRA_ARGS)
+        extra_args.update(
+            {
+                "prestage-software-version": "26.09",
+                consts.PRESTAGE_FOR_SW_DEPLOY_MP: True,
+                consts.PRESTAGE_RELEASE_ID: "starlingx-26.09.1",
+                consts.PRESTAGE_METAPACKAGE_OVERRIDES: ["base_26.09.2"],
+                consts.PRESTAGE_PRE_UPGRADE_DEPLOY: False,
+            }
+        )
+
+        self._setup_and_assert(consts.STRATEGY_STATE_PRESTAGE_IMAGES, extra_args, True)
+
+        extra_vars = self._playbook_extra_vars()
+        self.assertEqual(extra_vars["prestage_reason"], "for_sw_deploy_mp")
+        self.assertEqual(extra_vars["software_version"], "26.09")
+        self.assertEqual(extra_vars["release_id"], "starlingx-26.09.1")
+        self.assertEqual(extra_vars["metapackage_overrides"], ["base_26.09.2"])
+        self.assertNotIn("pre_upgrade_deploy", extra_vars)
+
+    def test_prestage_package_for_sw_deploy_mp_with_pre_upgrade_deploy(self):
+        """Test prestage package passes pre_upgrade_deploy to the playbook"""
+
+        extra_args = copy.copy(REQUIRED_EXTRA_ARGS)
+        extra_args.update(
+            {
+                "prestage-software-version": "27.03",
+                consts.PRESTAGE_FOR_SW_DEPLOY_MP: True,
+                consts.PRESTAGE_RELEASE_ID: "starlingx-27.03.0",
+                consts.PRESTAGE_METAPACKAGE_OVERRIDES: [],
+                consts.PRESTAGE_PRE_UPGRADE_DEPLOY: True,
+            }
+        )
+
+        self._setup_and_assert(consts.STRATEGY_STATE_PRESTAGE_IMAGES, extra_args, True)
+
+        extra_vars = self._playbook_extra_vars()
+        self.assertEqual(extra_vars["release_id"], "starlingx-27.03.0")
+        self.assertIs(extra_vars["pre_upgrade_deploy"], True)
+        self.assertNotIn("metapackage_overrides", extra_vars)
 
 
 class TestPrestageImagesState(TestPrestage):

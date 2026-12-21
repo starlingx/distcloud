@@ -3549,6 +3549,122 @@ class TestSubcloudsPatchPrestage(BaseTestSubcloudsPatchPrestage):
         self._assert_response(response)
         self.mock_rpc_client().prestage_subcloud.assert_called_once()
 
+    def _rpc_prestage_payload(self):
+        return self.mock_rpc_client().prestage_subcloud.call_args[0][1]
+
+    def test_for_sw_deploy_mp_prestage_with_overrides_succeeds(self):
+        """Test for sw deploy mp prestage with metapackage overrides succeeds"""
+
+        del self.params["release"]
+        self.params["for_sw_deploy_mp"] = "true"
+        self.params["release_id"] = "starlingx-24.09.1"
+        self.params["metapackage_overrides"] = "base_24.09.2,swmgmt_24.09.2"
+
+        response = self._send_request()
+
+        self._assert_response(response)
+        payload = self._rpc_prestage_payload()
+        self.assertTrue(payload[consts.PRESTAGE_FOR_SW_DEPLOY_MP])
+        self.assertEqual(payload[consts.PRESTAGE_REQUEST_RELEASE], "24.09")
+        self.assertEqual(
+            payload[consts.PRESTAGE_METAPACKAGE_OVERRIDES],
+            ["base_24.09.2", "swmgmt_24.09.2"],
+        )
+        self.assertFalse(payload[consts.PRESTAGE_PRE_UPGRADE_DEPLOY])
+
+    def test_for_sw_deploy_mp_prestage_with_pre_upgrade_deploy_succeeds(self):
+        """Test for sw deploy mp prestage with pre-upgrade-deploy succeeds"""
+
+        del self.params["release"]
+        self.params["for_sw_deploy_mp"] = "true"
+        self.params["release_id"] = "starlingx-24.09.0"
+        self.params["pre_upgrade_deploy"] = "true"
+
+        response = self._send_request()
+
+        self._assert_response(response)
+        payload = self._rpc_prestage_payload()
+        self.assertTrue(payload[consts.PRESTAGE_PRE_UPGRADE_DEPLOY])
+        self.assertEqual(payload[consts.PRESTAGE_METAPACKAGE_OVERRIDES], [])
+
+    def test_for_sw_deploy_mp_prestage_fails_with_invalid_params(self):
+        """Test for sw deploy mp prestage fails with invalid parameters"""
+
+        for params, message in (
+            ({}, "release_id is required for for_sw_deploy_mp."),
+            (
+                {"release_id": "24.09"},
+                "Invalid release_id 24.09. A product release id such as "
+                "starlingx-26.10.1 is required.",
+            ),
+            (
+                {"release_id": "starlingx-24.09.1"},
+                "Exactly one of metapackage_overrides or pre_upgrade_deploy is "
+                "required for for_sw_deploy_mp.",
+            ),
+            (
+                {
+                    "release_id": "starlingx-24.09.1",
+                    "metapackage_overrides": "base_24.09.2",
+                    "pre_upgrade_deploy": "true",
+                },
+                "Exactly one of metapackage_overrides or pre_upgrade_deploy is "
+                "required for for_sw_deploy_mp.",
+            ),
+            (
+                {
+                    "release_id": "starlingx-24.09.1",
+                    "pre_upgrade_deploy": "true",
+                    "for_sw_deploy": "true",
+                },
+                "for_sw_deploy_mp cannot be combined with for_install or "
+                "for_sw_deploy.",
+            ),
+        ):
+            self.params = {
+                "sysadmin_password": self._create_password("sysadmin_password"),
+                "for_sw_deploy_mp": "true",
+                **params,
+            }
+
+            response = self._send_request()
+
+            self._assert_pecan_and_response(response, http.client.BAD_REQUEST, message)
+            self.mock_pecan_abort.reset_mock()
+
+    @mock.patch.object(cutils.tsc, "SW_VERSION", "24.09")
+    def test_for_sw_deploy_mp_prestage_succeeds_with_release_id_not_deployed(self):
+        """Test for sw deploy mp prestage does not need release_id deployed on SC"""
+
+        # The subcloud runs the major of release_id, so the request is not
+        # rejected for a release lower than the subcloud's.
+        self._update_subcloud(software_version="24.09")
+        del self.params["release"]
+        self.params["for_sw_deploy_mp"] = "true"
+        self.params["release_id"] = "starlingx-24.09.1"
+        self.params["pre_upgrade_deploy"] = "true"
+        self.mock_get_system_controller_software_list.return_value = [
+            {
+                "release_id": "starlingx-24.09.0",
+                "sw_version": "24.09.0",
+                "state": "deployed",
+            },
+            {
+                "release_id": "starlingx-24.09.1",
+                "sw_version": "24.09.1",
+                "state": "available",
+            },
+        ]
+        self.mock_get_validated_sw_version_for_prestage.side_effect = (
+            self.original_get_validated_sw_version_for_prestage
+        )
+
+        response = self._send_request()
+
+        self._assert_response(response)
+        payload = self._rpc_prestage_payload()
+        self.assertEqual(payload[consts.PRESTAGE_RELEASE_ID], "starlingx-24.09.1")
+
     def test_prestage_fails_with_invalid_release_format(self):
         """Test prestage fails with invalid release format"""
 
@@ -3567,8 +3683,8 @@ class TestSubcloudsPatchPrestage(BaseTestSubcloudsPatchPrestage):
         )
 
     @mock.patch.object(cutils.tsc, "SW_VERSION", "24.09")
-    def test_prestage_for_sw_deploy_fails_with_invalid_release(self):
-        """Test prestage for sw deploy fails with invalid release"""
+    def test_prestage_for_sw_deploy_fails_with_release_above_system_controller(self):
+        """Test prestage for sw deploy fails with a major above the SC major"""
 
         self.params["release"] = "25.03"
         self.params["for_sw_deploy"] = "true"
@@ -3583,9 +3699,29 @@ class TestSubcloudsPatchPrestage(BaseTestSubcloudsPatchPrestage):
             response,
             http.client.BAD_REQUEST,
             f"Prestage failed '{self.subcloud.name}': The requested software "
-            "version not found or not deployed in the system controller, cannot "
-            "prestage for software deploy.",
+            "version (25.03) is higher than the system controller software "
+            "version (24.09), cannot prestage for software deploy.",
         )
+
+    @mock.patch.object(cutils.tsc, "SW_VERSION", "27.03")
+    def test_prestage_for_sw_deploy_succeeds_with_release_not_in_software_list(self):
+        """Test prestage for sw deploy does not depend on the SC software list"""
+
+        self.params["release"] = "26.10"
+        self.params["for_sw_deploy"] = "true"
+        self._update_subcloud(software_version="26.10")
+
+        self.mock_get_validated_sw_version_for_prestage.side_effect = (
+            self.original_get_validated_sw_version_for_prestage
+        )
+
+        self.software_list = []
+        self._setup_mock_get_system_controller_software_list()
+
+        response = self._send_request()
+
+        self._assert_response(response)
+        self.mock_rpc_client().prestage_subcloud.assert_called_once()
 
     @mock.patch.object(cutils.tsc, "SW_VERSION", "26.03")
     def test_prestage_for_sw_deploy_fails_with_inactive_release(self):
